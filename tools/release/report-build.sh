@@ -11,12 +11,7 @@ MARK="<!-- droiddeck-pr-build -->"
     success:success:success)
       echo "###  Build passed"
       echo
-      echo "The \`droiddeck-apk\` artifact is [on this run]($RUN_URL), signed with the public test key."
-      echo
-      echo "Same-repository PRs and PRs opened by contributors listed in \`.github/trusted-test-builds.txt\` are eligible for automatic release-signed test builds after the full build passes. Label the PR \`no-test-build\` to skip that."
-      echo "For other PRs, a maintainer can add the \`publish-test\` label to request a signed build."
-      echo
-      echo "Fallback: [open **PR Release Publish**]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/workflows/pr-release-publish.yml) on \`main\` and enter PR \`$PR\`."
+      echo "Download [Onimusha-Lite-Runtime-v0.1.0](${APK_URL:-$RUN_URL}). The APK is signed with the public test key."
       ;;
     success:success:*)
       echo "###  APK publication incomplete"

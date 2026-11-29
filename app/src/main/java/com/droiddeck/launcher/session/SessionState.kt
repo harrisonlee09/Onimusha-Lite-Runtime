@@ -116,6 +116,7 @@ object SessionState {
         }
     }
 
+    @Volatile internal var onimushaLite = false
     @JvmStatic var hdr = false
 
     @JvmStatic var hdrCapable = false

@@ -1,4 +1,4 @@
-name: Build APK
+name: Build OLR APK
 run-name: ${{ github.event_name == 'pull_request' && format('building pr {0} on {1}', github.event.pull_request.number, github.event.pull_request.head.sha) || format('building {0} on {1}', github.ref_name, github.sha) }}
 
 on:
@@ -353,8 +353,6 @@ jobs:
     if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     runs-on: ${{ fromJSON(needs.build-runner.outputs.labels) }}
     timeout-minutes: 45
-    outputs:
-      variants: ${{ steps.variants.outputs.list }}
     steps:
       - name: Reclaim files a cancelled container build left owned by root
         if: runner.environment == 'self-hosted'
@@ -391,10 +389,6 @@ jobs:
           else
             python3 tools/release/check_authorship.py HEAD
           fi
-
-      - name: The packages a signed build ships as
-        id: variants
-        run: echo "list=$(awk '!/^#/ && NF { print $1 }' tools/release/variants.txt | jq -R . | jq -sc .)" >> "$GITHUB_OUTPUT"
 
       - name: No private key in the tree
         run: |
@@ -845,15 +839,28 @@ jobs:
           grep -qi "CN=Android, OU=Android, O=Android" /tmp/sig.txt \
             || { echo "::error::apk is not signed with the AOSP testkey"; exit 1; }
 
+      - name: Verify the OLR package and stage the artifact
+        run: |
+          set -euo pipefail
+          apk=app/build/outputs/apk/release/app-release.apk
+          tools=$(dirname "$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)")
+          badging=$("$tools/aapt" dump badging "$apk")
+          grep -q "^package: name='com.droiddeck.launcher.olr' versionCode='1' versionName='0.1.0'" <<< "$badging"
+          grep -Fxq "Signer #1 certificate SHA-256 digest: a40da80a59d170caa950cf15c18c454d47a39b26989d8b640ecd745ba71bf5dc" /tmp/sig.txt
+          mkdir -p olr-artifact
+          cp "$apk" olr-artifact/Onimusha-Lite-Runtime-v0.1.0.apk
+          cp /tmp/sig.txt olr-artifact/signature.txt
+          sed -n '/^package:/p; /^native-code:/p' <<< "$badging" > olr-artifact/package.txt
+          (cd olr-artifact && sha256sum ./*.apk > SHA256SUMS)
+
       - uses: actions/upload-artifact@v4
         id: apk-upload
         with:
-          name: droiddeck-apk
-          path: app/build/outputs/apk/release/*.apk
+          name: Onimusha-Lite-Runtime-v0.1.0
+          path: olr-artifact/
           if-no-files-found: error
           retention-days: 30
           compression-level: 0
-          overwrite: true
 
       - uses: actions/upload-artifact@v4
         with:
@@ -875,6 +882,7 @@ jobs:
           UNIT_TEST_OUTCOME: ${{ steps.unit-tests.outcome }}
           TEST_DIAGNOSTICS_URL: ${{ steps.unit-test-diagnostics.outputs.artifact-url }}
           APK_OUTCOME: ${{ steps.apk-upload.outcome }}
+          APK_URL: ${{ steps.apk-upload.outputs.artifact-url }}
         run: bash tools/release/report-build.sh
 
   store-tests:
@@ -1028,123 +1036,3 @@ jobs:
           PYTHON_RESULT: ${{ needs.python-tests.result }}
           STORE_RESULT: ${{ needs.store-tests.result }}
         run: test "$BUILD_RESULT" = success && test "$PYTHON_RESULT" = success && test "$STORE_RESULT" = success
-
-  sign:
-    needs: [build, checks]
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-    permissions:
-      contents: read
-      actions: read
-    uses: ./.github/workflows/sign.yml
-    with:
-      environment: signing-main
-      variants: ${{ needs.build.outputs.variants }}
-    secrets: inherit
-
-  scan:
-    needs: sign
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-    permissions:
-      contents: read
-    uses: ./.github/workflows/scan.yml
-    with:
-      artifact: droiddeck-signed
-      variant: standard
-    secrets: inherit
-
-  packs:
-    needs: [build, checks]
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-    permissions:
-      contents: read
-      actions: read
-    uses: ./.github/workflows/publish-packs.yml
-    secrets: inherit
-
-  announce:
-    needs: [build, sign, packs]
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: read
-      pull-requests: read
-    env:
-      CI_REPO: Droid-Deck/DroidDeck-CI
-      KEEP_DAYS: 14
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: droiddeck-signed-*
-          merge-multiple: true
-          path: signed
-
-      - uses: actions/create-github-app-token@v2
-        id: ci-token
-        with:
-          app-id: ${{ vars.DROIDDECK_CI_APP_ID }}
-          private-key: ${{ secrets.DROIDDECK_CI_APP_KEY }}
-          owner: Droid-Deck
-          repositories: DroidDeck-CI
-
-      - name: Describe the change
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash tools/release/describe-build.sh
-
-      - name: Publish to DroidDeck-CI
-        id: publish
-        env:
-          GH_TOKEN: ${{ steps.ci-token.outputs.token }}
-        run: bash tools/release/publish-ci.sh
-
-      - name: Post the Preview build to Discord
-        env:
-          WEBHOOK: ${{ secrets.DISCORD_BUILDS_WEBHOOK }}
-          GH_TOKEN: ${{ github.token }}
-          RELEASE: ${{ steps.publish.outputs.release }}
-          APK: ${{ steps.publish.outputs.apk }}
-        run: bash tools/release/announce-preview.sh
-
-
-  catalog:
-    needs: announce
-    if: ${{ always() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && needs.announce.result != 'skipped' }}
-    uses: ./.github/workflows/update-catalog.yml
-    secrets: inherit
-
-  retire-tests:
-    needs: catalog
-    if: ${{ always() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && needs.catalog.result == 'success' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: read
-      pull-requests: read
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - uses: actions/create-github-app-token@v2
-        id: ci-token
-        with:
-          app-id: ${{ vars.DROIDDECK_CI_APP_ID }}
-          private-key: ${{ secrets.DROIDDECK_CI_APP_KEY }}
-          owner: Droid-Deck
-          repositories: DroidDeck-CI
-      - name: Delete the test builds this Preview build replaces
-        env:
-          SOURCE_GITHUB_TOKEN: ${{ github.token }}
-          CI_GITHUB_TOKEN: ${{ steps.ci-token.outputs.token }}
-        run: python3 tools/release/retire_test_builds.py
-
-  catalog-after-retire:
-    needs: retire-tests
-    if: ${{ always() && needs.retire-tests.result == 'success' }}
-    uses: ./.github/workflows/update-catalog.yml
-    secrets: inherit

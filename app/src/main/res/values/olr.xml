@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="olr_app_name" translatable="false">Onimusha Lite Runtime</string>
+    <string name="olr_bionic_requires_native" translatable="false">Enable Run without proot before installing DroidDeck-Bionic.</string>
+</resources>

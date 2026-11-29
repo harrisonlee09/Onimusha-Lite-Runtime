@@ -18,6 +18,22 @@ internal object MemoryReadout {
 
     data class Split(val gameKb: Long, val droiddeckKb: Long, val gpuKb: Long?)
 
+    internal enum class ProcessGroup {
+        LAUNCHER, STEAM, WEBHELPER, WINE, FEX, GAMESCOPE, OTHER
+    }
+
+    internal fun group(name: String, root: Boolean, winePrefix: Boolean): ProcessGroup = when {
+        root -> ProcessGroup.LAUNCHER
+        name.equals("steamwebhelper", ignoreCase = true) -> ProcessGroup.WEBHELPER
+        name.equals("steam", ignoreCase = true) -> ProcessGroup.STEAM
+        name.equals("gamescope", ignoreCase = true) -> ProcessGroup.GAMESCOPE
+        name.startsWith("FEX", ignoreCase = true) -> ProcessGroup.FEX
+        winePrefix || name.startsWith("wine", ignoreCase = true) -> ProcessGroup.WINE
+        else -> ProcessGroup.OTHER
+    }
+
+    internal data class ProcessMemory(var processes: Int = 0, var residentKb: Long = 0)
+
     fun parseMeminfo(text: String): Device? {
         fun field(name: String) = Regex("""(?m)^$name:\s+(\d+) kB""").find(text)?.groupValues?.get(1)?.toLongOrNull()
         val total = field("MemTotal") ?: return null
@@ -47,11 +63,21 @@ internal object MemoryReadout {
 
     fun gb(kb: Long): String = String.format(Locale.US, "%.1f", kb / (1024.0 * 1024.0))
 
+    internal fun pressureAverage(text: String, scope: String): Double? =
+        text.lineSequence().firstOrNull { it.startsWith("$scope ") }
+            ?.split(' ')?.firstOrNull { it.startsWith("avg10=") }
+            ?.substringAfter('=')?.toDoubleOrNull()
+
+    internal fun pressure(): String = runCatching { File("/proc/pressure/memory").readText() }.getOrDefault("")
+
     fun availableMb(): Long? = runCatching { parseMeminfo(File("/proc/meminfo").readText())?.availableKb?.div(1024) }.getOrNull()
 
     fun device(): Device? = runCatching { parseMeminfo(File("/proc/meminfo").readText()) }.getOrNull()
 
-    fun split(root: Int = android.os.Process.myPid()): Split {
+    fun split(
+        root: Int = android.os.Process.myPid(),
+        breakdown: MutableMap<ProcessGroup, ProcessMemory>? = null,
+    ): Split {
         val parents = HashMap<Int, Int>()
         File("/proc").listFiles()?.forEach { entry ->
             val pid = entry.name.toIntOrNull() ?: return@forEach
@@ -70,6 +96,13 @@ internal object MemoryReadout {
                 val kb = residentKb(status)
                 val windows = pid != root && runCatching { inWinePrefix(File("/proc/$pid/environ").readBytes()) }.getOrDefault(false)
                 if (windows) game += kb else droiddeck += kb
+                if (breakdown != null) {
+                    val name = status.lineSequence().firstOrNull { it.startsWith("Name:") }
+                        ?.substringAfter(':')?.trim().orEmpty()
+                    val memory = breakdown.getOrPut(group(name, pid == root, windows)) { ProcessMemory() }
+                    memory.processes++
+                    memory.residentKb += kb
+                }
             }
             children[pid]?.let(queue::addAll)
         }
@@ -90,7 +123,8 @@ internal object MemoryReadout {
 
 object MemoryLog {
     private const val TAG = "Memory"
-    private const val PERIOD_MS = 10_000L
+    private const val PERIOD_MS = 5_000L
+    private const val MAX_FILE_BYTES = 1024 * 1024
     @Volatile private var thread: Thread? = null
 
     internal fun line(device: MemoryReadout.Device, split: MemoryReadout.Split): String =
@@ -100,11 +134,46 @@ object MemoryLog {
             "gpu ${split.gpuKb?.div(1024) ?: "?"} MB"
 
     @Synchronized
-    fun start() {
+    fun start(directory: File) {
         if (thread != null) return
+        val output = File(directory, "olr-memory.tsv")
         thread = Thread({
+            var previous: MemoryReadout.Device? = null
+            val start = android.os.SystemClock.elapsedRealtime()
+            val groups = MemoryReadout.ProcessGroup.entries
+            val header = listOf("phase", "elapsed_ms", "available_kib", "available_delta_kib", "swap_used_kib",
+                "swap_delta_kib", "kgsl_device_kib", "psi_some_avg10", "psi_full_avg10") + groups.flatMap {
+                val name = it.name.lowercase(Locale.ROOT)
+                listOf("${name}_observed_processes", "${name}_anon_shmem_kib")
+            }
+            runCatching {
+                if (!output.exists()) output.writeText(header.joinToString("\t", postfix = "\n"))
+            }
             while (!Thread.currentThread().isInterrupted) {
-                runCatching { MemoryReadout.device()?.let { android.util.Log.i(TAG, line(it, MemoryReadout.split())) } }
+                runCatching {
+                    val device = MemoryReadout.device() ?: return@runCatching
+                    val breakdown = mutableMapOf<MemoryReadout.ProcessGroup, MemoryReadout.ProcessMemory>()
+                    val split = MemoryReadout.split(breakdown = breakdown)
+                    android.util.Log.i(TAG, line(device, split))
+                    val prior = previous
+                    val pressure = MemoryReadout.pressure()
+                    val values = listOf(
+                        if (prior == null) "session_start" else SessionState.phase.name.lowercase(Locale.ROOT),
+                        android.os.SystemClock.elapsedRealtime() - start,
+                        device.availableKb,
+                        prior?.let { device.availableKb - it.availableKb } ?: "",
+                        device.swapUsedKb,
+                        prior?.let { device.swapUsedKb - it.swapUsedKb } ?: "",
+                        split.gpuKb ?: "",
+                        MemoryReadout.pressureAverage(pressure, "some") ?: "",
+                        MemoryReadout.pressureAverage(pressure, "full") ?: "",
+                    ) + groups.flatMap { group ->
+                        val memory = breakdown[group]
+                        listOf(memory?.processes ?: 0, memory?.residentKb ?: "")
+                    }
+                    if (output.length() < MAX_FILE_BYTES) output.appendText(values.joinToString("\t", postfix = "\n"))
+                    previous = device
+                }
                 try { Thread.sleep(PERIOD_MS) } catch (e: InterruptedException) { break }
             }
         }, "memory-log").apply { isDaemon = true; start() }

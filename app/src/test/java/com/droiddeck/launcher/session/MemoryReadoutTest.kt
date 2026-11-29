@@ -47,6 +47,20 @@ class MemoryReadoutTest {
         assertFalse(MemoryReadout.inWinePrefix(ByteArray(0)))
     }
 
+    @Test fun namedSteamAndFexProcessesTakePrecedenceOverInheritedWineEnvironment() {
+        assertEquals(MemoryReadout.ProcessGroup.WEBHELPER, MemoryReadout.group("steamwebhelper", root = false, winePrefix = true))
+        assertEquals(MemoryReadout.ProcessGroup.FEX, MemoryReadout.group("FEXInterpreter", root = false, winePrefix = true))
+        assertEquals(MemoryReadout.ProcessGroup.WINE, MemoryReadout.group("Onimusha.exe", root = false, winePrefix = true))
+        assertEquals(MemoryReadout.ProcessGroup.LAUNCHER, MemoryReadout.group("launcher.olr", root = true, winePrefix = false))
+    }
+
+    @Test fun readsKernelPressureAndLeavesUnavailableValuesMissing() {
+        val psi = "some avg10=7.23 avg60=2.31 avg300=0.48 total=43198\nfull avg10=3.02 avg60=0.20 avg300=0.10 total=9876"
+        assertEquals(7.23, MemoryReadout.pressureAverage(psi, "some")!!, 0.0)
+        assertEquals(3.02, MemoryReadout.pressureAverage(psi, "full")!!, 0.0)
+        assertNull(MemoryReadout.pressureAverage("", "some"))
+    }
+
     @Test fun androidIsWhatIsLeftOfTheMemoryInUse() {
         val device = MemoryReadout.Device(totalKb = 10_000, availableKb = 3_000, swapTotalKb = 0, swapFreeKb = 0)
         assertEquals(3_000L, MemoryReadout.androidKb(device, MemoryReadout.Split(gameKb = 2_000, droiddeckKb = 1_000, gpuKb = 1_000)))
