@@ -629,6 +629,9 @@ class SessionService : Service() {
             abandonStart(gen, sessionDir)
             return
         }
+        if (SessionState.mode == MODE_STEAM && SessionPrefs.olrSteamSoftware(this)) {
+            guest.add("DD_OLR_STEAM_SOFTWARE=1")
+        }
         if (steamHere) guest.add("DD_EPIC_APP_ID=" + com.droiddeck.launcher.stores.epic.EpicClient.shortcutAppId)
         val fastPathAt = guest.size
 
@@ -971,7 +974,7 @@ class SessionService : Service() {
         DeviceReport.write(this, File(sessionDir, "device.txt"), SessionState.mode)
         NetworkReport.write(this, File(sessionDir, "network.txt"))
         SessionLogCapture.start(File(sessionDir, "app.log"), SessionPaths.startedAt(sessionDir))
-        MemoryLog.start()
+        MemoryLog.start(this, sessionDir)
         return sessionDir
     }
 
@@ -1690,6 +1693,7 @@ class SessionService : Service() {
         val directory = LinuxRuntime.sessionRoot(this)
         val staged = File(directory, STEAM_GAME_REQUEST + ".tmp")
         val request = File(directory, STEAM_GAME_REQUEST)
+        val availableBeforeLaunch = MemoryReadout.availableMb()
         val written = runCatching {
             directory.mkdirs()
             staged.writeText("$gameId\n")
@@ -1702,7 +1706,7 @@ class SessionService : Service() {
         pendingSteamGameId = null
         pendingSteamGameGeneration = -1
         pendingSteamGameExitWatchToken = -1
-        SessionEvents.record("steam.game_launch_requested", mapOf("gameId" to gameId, "generation" to gen))
+        SessionEvents.record("steam.game_launch_requested", mapOf("gameId" to gameId, "generation" to gen, "availableMb" to availableBeforeLaunch))
         watchGameExit(gameId, gen, exitWatchToken, pendingSteamPreviousGameId)
         Log.i(TAG, "queued Steam game $gameId for the running client")
     }

@@ -7,6 +7,7 @@ import com.droiddeck.launcher.core.Downloader
 import com.droiddeck.launcher.core.Hashes
 import com.droiddeck.launcher.R
 import com.droiddeck.launcher.runtime.LinuxRuntime
+import com.droiddeck.launcher.runtime.NativeGuest
 import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
@@ -25,6 +26,7 @@ import org.json.JSONObject
 object ExperimentalProtons {
     private const val TAG = "ExperimentalProtons"
     const val PREFIX = "Experimental-"
+    internal const val LOCAL_BIONIC_SUFFIX = "-olr-local"
     private const val MARKER = ".droiddeck-experimental.json"
     private const val STAGING = ".droiddeck-experimental"
     private const val BACKUPS = ".droiddeck-experimental-old"
@@ -45,7 +47,7 @@ object ExperimentalProtons {
 
     fun installed(context: Context): List<Installed> =
         toolsDir(context).listFiles()
-            ?.filter { it.isDirectory && File(it, MARKER).isFile }
+            ?.filter { it.isDirectory && !it.name.endsWith(LOCAL_BIONIC_SUFFIX) && File(it, MARKER).isFile }
             ?.map { dir ->
                 val info = runCatching { JSONObject(File(dir, MARKER).readText()) }.getOrDefault(JSONObject())
                 Installed(dir.name, info.optString("label").ifEmpty { dir.name }, info.optString("source"), info.optString("releaseTag").ifEmpty { null })
@@ -226,7 +228,12 @@ object ExperimentalProtons {
             }
 
             val tree = buildTree(unpacked) ?: return context.getString(R.string.xproton_no_tree)
-            val name = dirName(tree.name, label)
+            val localBionic = !downloaded && ComponentsManager.bionicTool(tree.name)
+            if (localBionic && !NativeGuest.enabled(context)) {
+                return context.getString(R.string.olr_bionic_requires_native)
+            }
+            val name = if (localBionic) ComponentsManager.safeName(tree.name) + LOCAL_BIONIC_SUFFIX
+                else dirName(tree.name, label)
             ownFile(tree, "compatibilitytool.vdf").writeText(compatVdf(name))
             ownFile(tree, MARKER).writeText(
                 JSONObject().put("label", name).put("source", source).putOpt("releaseTag", releaseTag).put("at", System.currentTimeMillis() / 1000).toString(),
@@ -236,7 +243,10 @@ object ExperimentalProtons {
             if (Files.isRegularFile(settings.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
                 settings.copyTo(ownFile(tree, USER_SETTINGS))
             }
-            if (!placeTree(tree, tools, name, forget)) return context.getString(R.string.xproton_place_failed)
+            synchronized(SessionState.startLock) {
+                if (SessionState.running) return context.getString(R.string.pextra_session_started)
+                if (!placeTree(tree, tools, name, forget)) return context.getString(R.string.xproton_place_failed)
+            }
 
             onProgress(context.getString(R.string.pextra_installing, name), -1)
             runGuest(context, listOf("steam-compatibility", "/root/.local/share/Steam"))

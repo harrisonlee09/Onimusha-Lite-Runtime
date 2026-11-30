@@ -138,24 +138,28 @@ object ProtonDefault {
     // DroidDeck-Bionic keeps one build. A default naming another one moves to the installed build: an app from before
     // updates carried the default over left it, or the guest fell back to its own tool when that build was gone (the
     // request the app last wrote still names it).
-    internal fun bionicDefault(state: State, request: Request?, prefix: String, newest: String, now: Long): Request? {
+    internal fun bionicDefault(
+        state: State, request: Request?, prefix: String, newest: String, now: Long,
+        localBuilds: Set<String> = emptySet(),
+    ): Request? {
         val current = chosen(state, request)
         val stale = when {
             current != null && !current.first && current.second.startsWith(prefix) -> current.second
             state.source == "fallback" && request != null && !request.valve && request.dir.startsWith(prefix) -> request.dir
             else -> return null
         }
-        return if (stale == newest) null else Request(nextSeq(now, state, request), false, newest)
+        return if (stale == newest || stale in localBuilds) null else Request(nextSeq(now, state, request), false, newest)
     }
 
-    /** The default and the per-game picks that name a DroidDeck-Bionic build other than [newest] move to it. */
     @Synchronized
-    fun keepBionicCurrent(context: Context, prefix: String, newest: String) {
+    fun keepBionicCurrent(context: Context, prefix: String, newest: String, localBuilds: Set<String> = emptySet()) {
         val d = dir(context)
-        bionicDefault(state(context), parseRequest(read(File(d, "request.json"))), prefix, newest, System.currentTimeMillis())
+        val state = state(context)
+        val request = parseRequest(read(File(d, "request.json")))
+        bionicDefault(state, request, prefix, newest, System.currentTimeMillis(), localBuilds)
             ?.let { writeRequest(d, it) }
         val games = parseGames(read(File(d, GAMES)))
-        val stale = games.values.filterNotNull().filter { !it.valve && it.dir.startsWith(prefix) && it.dir != newest }.map { it.dir }.toSet()
+        val stale = games.values.filterNotNull().filter { !it.valve && it.dir.startsWith(prefix) && it.dir != newest && it.dir !in localBuilds }.map { it.dir }.toSet()
         if (stale.isNotEmpty()) movedGames(games, stale, newest)?.let { writeGames(d, it) }
     }
 

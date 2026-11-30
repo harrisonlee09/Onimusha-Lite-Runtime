@@ -1533,6 +1533,10 @@ case $mode in
       export DD_WEBHELPER_ARGS
       echo "== steam: web helper process layout: $DD_WEBHELPER_ARGS (Mali bridge)"
     fi
+    if [ "${DD_OLR_STEAM_SOFTWARE:-0}" = 1 ]; then
+      _dd_cef=(-cef-disable-gpu -cef-disable-gpu-compositing)
+      echo "== OLR: Steam uses software web compositing"
+    fi
     if [ "${DD_STEAM_UI:-}" != desktop ]; then
       if [ "$steam_x64" = 0 ] || [ "${DD_X64_DECK:-1}" != 0 ]; then
         _dd_ui+=(-steamdeck -steamos3)

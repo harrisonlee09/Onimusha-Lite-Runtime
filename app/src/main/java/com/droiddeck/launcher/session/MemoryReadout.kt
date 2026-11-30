@@ -11,18 +11,72 @@ import java.io.File
 import java.util.Locale
 
 internal object MemoryReadout {
-    data class Device(val totalKb: Long, val availableKb: Long, val swapTotalKb: Long, val swapFreeKb: Long) {
+    data class Device(
+        val totalKb: Long, val availableKb: Long, val swapTotalKb: Long, val swapFreeKb: Long,
+        val fileCachedKb: Long? = null, val reclaimableSlabKb: Long? = null, val sharedKb: Long? = null,
+    ) {
         val usedKb get() = (totalKb - availableKb).coerceAtLeast(0)
         val swapUsedKb get() = (swapTotalKb - swapFreeKb).coerceAtLeast(0)
     }
 
     data class Split(val gameKb: Long, val droiddeckKb: Long, val gpuKb: Long?)
 
+    internal enum class ProcessGroup {
+        LAUNCHER, STEAM, WEBHELPER, WINE, FEX, GAMESCOPE, OTHER
+    }
+
+    internal fun group(name: String, root: Boolean, winePrefix: Boolean): ProcessGroup = when {
+        root -> ProcessGroup.LAUNCHER
+        name.equals("steamwebhelper", ignoreCase = true) -> ProcessGroup.WEBHELPER
+        name.equals("steam", ignoreCase = true) -> ProcessGroup.STEAM
+        name.equals("gamescope", ignoreCase = true) -> ProcessGroup.GAMESCOPE
+        name.startsWith("FEX", ignoreCase = true) -> ProcessGroup.FEX
+        winePrefix || name.startsWith("wine", ignoreCase = true) -> ProcessGroup.WINE
+        else -> ProcessGroup.OTHER
+    }
+
+    internal enum class ProcessMetric(val column: String, val field: String) {
+        RSS("rss", "Rss"), PSS("pss", "Pss"), SWAP_PSS("swap_pss", "SwapPss"),
+        PSS_ANON("pss_anon", "Pss_Anon"), PSS_FILE("pss_file", "Pss_File"),
+        PSS_SHMEM("pss_shmem", "Pss_Shmem"),
+    }
+
+    internal class ProcessMemory {
+        var processes = 0
+            private set
+        private val sums = LongArray(ProcessMetric.entries.size)
+        private val counts = IntArray(ProcessMetric.entries.size)
+
+        fun add(status: String, rollup: String) {
+            processes++
+            val fields = kbFields(rollup)
+            for (metric in ProcessMetric.entries) {
+                val value = fields[metric.field] ?: if (metric == ProcessMetric.RSS) kbFields(status)["VmRSS"] else null
+                if (value == null) continue
+                sums[metric.ordinal] += value
+                counts[metric.ordinal]++
+            }
+        }
+
+        fun count(metric: ProcessMetric): Int = counts[metric.ordinal]
+
+        fun sum(metric: ProcessMetric): Long? = sums[metric.ordinal].takeIf { count(metric) > 0 }
+    }
+
+    private val KB_FIELD = Regex("""^([A-Za-z_]+):[ \t]+([0-9]+)[ \t]+kB[ \t]*$""")
+
+    private fun kbFields(text: String): Map<String, Long> = text.lineSequence().mapNotNull { line ->
+        val match = KB_FIELD.matchEntire(line) ?: return@mapNotNull null
+        match.groupValues[2].toLongOrNull()?.let { match.groupValues[1] to it }
+    }.toMap()
+
     fun parseMeminfo(text: String): Device? {
-        fun field(name: String) = Regex("""(?m)^$name:\s+(\d+) kB""").find(text)?.groupValues?.get(1)?.toLongOrNull()
-        val total = field("MemTotal") ?: return null
-        val available = field("MemAvailable") ?: return null
-        return Device(total, available, field("SwapTotal") ?: 0, field("SwapFree") ?: 0)
+        val fields = kbFields(text)
+        return Device(
+            fields["MemTotal"] ?: return null, fields["MemAvailable"] ?: return null,
+            fields["SwapTotal"] ?: 0, fields["SwapFree"] ?: 0,
+            fields["Cached"], fields["SReclaimable"], fields["Shmem"],
+        )
     }
 
     fun residentKb(status: String): Long {
@@ -42,16 +96,23 @@ internal object MemoryReadout {
         return false
     }
 
-    fun androidKb(device: Device, split: Split): Long =
-        (device.usedKb - split.gameKb - split.droiddeckKb - (split.gpuKb ?: 0)).coerceAtLeast(0)
-
     fun gb(kb: Long): String = String.format(Locale.US, "%.1f", kb / (1024.0 * 1024.0))
+
+    internal fun pressureAverage(text: String, scope: String): Double? =
+        text.lineSequence().firstOrNull { it.startsWith("$scope ") }
+            ?.split(' ')?.firstOrNull { it.startsWith("avg10=") }
+            ?.substringAfter('=')?.toDoubleOrNull()
+
+    internal fun pressure(): String = runCatching { File("/proc/pressure/memory").readText() }.getOrDefault("")
 
     fun availableMb(): Long? = runCatching { parseMeminfo(File("/proc/meminfo").readText())?.availableKb?.div(1024) }.getOrNull()
 
     fun device(): Device? = runCatching { parseMeminfo(File("/proc/meminfo").readText()) }.getOrNull()
 
-    fun split(root: Int = android.os.Process.myPid()): Split {
+    fun split(
+        root: Int = android.os.Process.myPid(),
+        breakdown: MutableMap<ProcessGroup, ProcessMemory>? = null,
+    ): Split {
         val parents = HashMap<Int, Int>()
         File("/proc").listFiles()?.forEach { entry ->
             val pid = entry.name.toIntOrNull() ?: return@forEach
@@ -70,6 +131,13 @@ internal object MemoryReadout {
                 val kb = residentKb(status)
                 val windows = pid != root && runCatching { inWinePrefix(File("/proc/$pid/environ").readBytes()) }.getOrDefault(false)
                 if (windows) game += kb else droiddeck += kb
+                if (breakdown != null) {
+                    val name = status.lineSequence().firstOrNull { it.startsWith("Name:") }
+                        ?.substringAfter(':')?.trim().orEmpty()
+                    val memory = breakdown.getOrPut(group(name, pid == root, windows)) { ProcessMemory() }
+                    val rollup = runCatching { File("/proc/$pid/smaps_rollup").readText() }.getOrDefault("")
+                    memory.add(status, rollup)
+                }
             }
             children[pid]?.let(queue::addAll)
         }
@@ -90,22 +158,86 @@ internal object MemoryReadout {
 
 object MemoryLog {
     private const val TAG = "Memory"
-    private const val PERIOD_MS = 10_000L
+    private const val PERIOD_MS = 2_000L
+    private const val DETAIL_MS = 6_000L
+    private const val MAX_FILE_BYTES = 1024 * 1024
     @Volatile private var thread: Thread? = null
 
     internal fun line(device: MemoryReadout.Device, split: MemoryReadout.Split): String =
         "used ${device.usedKb / 1024}/${device.totalKb / 1024} MB, available ${device.availableKb / 1024} MB, " +
             "swap ${device.swapUsedKb / 1024}/${device.swapTotalKb / 1024} MB | game ${split.gameKb / 1024}, " +
-            "droiddeck ${split.droiddeckKb / 1024}, android ${MemoryReadout.androidKb(device, split) / 1024}, " +
-            "gpu ${split.gpuKb?.div(1024) ?: "?"} MB"
+            "launcher tree ${split.droiddeckKb / 1024} MB (anon/shmem RSS), device KGSL " +
+            "${split.gpuKb?.div(1024) ?: "?"} MB"
 
     @Synchronized
-    fun start() {
+    fun start(context: Context, directory: File) {
         if (thread != null) return
+        val output = File(directory, "olr-memory-v2.tsv")
+        val policy = OlrMemoryPolicy(context, SessionState.mode == SessionService.MODE_STEAM)
         thread = Thread({
+            var previous: MemoryReadout.Device? = null
+            val start = android.os.SystemClock.elapsedRealtime()
+            val groups = MemoryReadout.ProcessGroup.entries
+            val metrics = MemoryReadout.ProcessMetric.entries
+            var policyPrevious: MemoryReadout.Device? = null
+            var previousGpu: Long? = null
+            var nextDetail = start
+            val header = listOf("phase", "elapsed_ms", "system_total_kib", "available_kib", "available_delta_kib",
+                "system_swap_used_kib", "system_swap_delta_kib", "system_cached_kib", "system_sreclaimable_kib",
+                "system_shmem_kib", "kgsl_device_kib", "kgsl_device_delta_kib", "psi_some_avg10", "psi_full_avg10") +
+                groups.flatMap {
+                    val name = it.name.lowercase(Locale.ROOT)
+                    listOf("${name}_observed_processes") + metrics.flatMap { metric ->
+                        listOf("${name}_${metric.column}_kib", "${name}_${metric.column}_samples")
+                    }
+                }
+            runCatching {
+                if (!output.exists()) output.writeText(header.joinToString("\t", postfix = "\n"))
+            }
             while (!Thread.currentThread().isInterrupted) {
-                runCatching { MemoryReadout.device()?.let { android.util.Log.i(TAG, line(it, MemoryReadout.split())) } }
-                try { Thread.sleep(PERIOD_MS) } catch (e: InterruptedException) { break }
+                runCatching {
+                    val device = MemoryReadout.device() ?: return@runCatching
+                    val now = android.os.SystemClock.elapsedRealtime()
+                    if (policy.enabled && !SessionState.suspended && !SessionState.suspending &&
+                        !SessionState.stopRequested && !Thread.currentThread().isInterrupted) {
+                        policy.sample(device, policyPrevious, now)
+                        policyPrevious = device
+                    } else {
+                        policyPrevious = null
+                    }
+                    if (now < nextDetail) return@runCatching
+                    nextDetail = now + DETAIL_MS
+                    val breakdown = mutableMapOf<MemoryReadout.ProcessGroup, MemoryReadout.ProcessMemory>()
+                    val split = MemoryReadout.split(breakdown = breakdown)
+                    android.util.Log.i(TAG, line(device, split))
+                    val prior = previous
+                    val pressure = MemoryReadout.pressure()
+                    val values = listOf(
+                        if (prior == null) "session_start" else SessionState.phase.name.lowercase(Locale.ROOT),
+                        now - start,
+                        device.totalKb,
+                        device.availableKb,
+                        prior?.let { device.availableKb - it.availableKb } ?: "",
+                        device.swapUsedKb,
+                        prior?.let { device.swapUsedKb - it.swapUsedKb } ?: "",
+                        device.fileCachedKb ?: "",
+                        device.reclaimableSlabKb ?: "",
+                        device.sharedKb ?: "",
+                        split.gpuKb ?: "",
+                        split.gpuKb?.let { gpu -> previousGpu?.let { gpu - it } } ?: "",
+                        MemoryReadout.pressureAverage(pressure, "some") ?: "",
+                        MemoryReadout.pressureAverage(pressure, "full") ?: "",
+                    ) + groups.flatMap { group ->
+                        val memory = breakdown[group]
+                        listOf(memory?.processes ?: 0) + metrics.flatMap { metric ->
+                            listOf(memory?.sum(metric) ?: "", memory?.count(metric) ?: 0)
+                        }
+                    }
+                    if (output.length() < MAX_FILE_BYTES) output.appendText(values.joinToString("\t", postfix = "\n"))
+                    previous = device
+                    previousGpu = split.gpuKb
+                }
+                try { Thread.sleep(if (policy.enabled) PERIOD_MS else DETAIL_MS) } catch (e: InterruptedException) { break }
             }
         }, "memory-log").apply { isDaemon = true; start() }
     }
@@ -162,8 +294,8 @@ class MemoryHud(context: Context) {
         if (SessionPrefs.memoryHud(context) != SessionPrefs.MEMORY_HUD_ADVANCED) return memory
         val split = MemoryReadout.split()
         val parts = context.getString(
-            R.string.memory_hud_split,
-            MemoryReadout.gb(split.gameKb), MemoryReadout.gb(split.droiddeckKb), MemoryReadout.gb(MemoryReadout.androidKb(device, split)),
+            R.string.olr_memory_hud_processes,
+            MemoryReadout.gb(split.gameKb), MemoryReadout.gb(split.droiddeckKb),
         )
         val gpu = split.gpuKb?.let { context.getString(R.string.memory_hud_gpu, MemoryReadout.gb(it)) }
         return listOfNotNull(memory, parts, gpu).joinToString("\n")

@@ -1308,6 +1308,19 @@ object SessionPrefs {
     const val MEMORY_HUD_SIMPLE = "simple"
     const val MEMORY_HUD_ADVANCED = "advanced"
 
+    fun olrSteamSoftware(context: Context) = prefs(context).getBoolean("olrSteamSoftware", false)
+    fun olrAggressiveMemory(context: Context) = prefs(context).getBoolean("olrAggressiveMemory", false)
+    fun olrFileCacheAdvice(context: Context) = prefs(context).getBoolean("olrFileCacheAdvice", false)
+
+    fun setOlrSteamSoftware(context: Context, on: Boolean) =
+        prefs(context).edit().putBoolean("olrSteamSoftware", on).apply()
+
+    fun setOlrAggressiveMemory(context: Context, on: Boolean) =
+        prefs(context).edit().putBoolean("olrAggressiveMemory", on).apply()
+
+    fun setOlrFileCacheAdvice(context: Context, on: Boolean) =
+        prefs(context).edit().putBoolean("olrFileCacheAdvice", on).apply()
+
     fun memoryHud(context: Context): String =
         prefs(context).getString("memoryHud", MEMORY_HUD_OFF)
             ?.takeIf { it == MEMORY_HUD_SIMPLE || it == MEMORY_HUD_ADVANCED } ?: MEMORY_HUD_OFF

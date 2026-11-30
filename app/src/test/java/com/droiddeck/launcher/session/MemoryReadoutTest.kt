@@ -47,20 +47,51 @@ class MemoryReadoutTest {
         assertFalse(MemoryReadout.inWinePrefix(ByteArray(0)))
     }
 
-    @Test fun androidIsWhatIsLeftOfTheMemoryInUse() {
-        val device = MemoryReadout.Device(totalKb = 10_000, availableKb = 3_000, swapTotalKb = 0, swapFreeKb = 0)
-        assertEquals(3_000L, MemoryReadout.androidKb(device, MemoryReadout.Split(gameKb = 2_000, droiddeckKb = 1_000, gpuKb = 1_000)))
-        assertEquals(4_000L, MemoryReadout.androidKb(device, MemoryReadout.Split(gameKb = 2_000, droiddeckKb = 1_000, gpuKb = null)))
-        assertEquals(0L, MemoryReadout.androidKb(device, MemoryReadout.Split(gameKb = 6_000, droiddeckKb = 2_000, gpuKb = 1_000)))
+    @Test fun namedSteamAndFexProcessesTakePrecedenceOverInheritedWineEnvironment() {
+        assertEquals(MemoryReadout.ProcessGroup.WEBHELPER, MemoryReadout.group("steamwebhelper", root = false, winePrefix = true))
+        assertEquals(MemoryReadout.ProcessGroup.FEX, MemoryReadout.group("FEXInterpreter", root = false, winePrefix = true))
+        assertEquals(MemoryReadout.ProcessGroup.WINE, MemoryReadout.group("Onimusha.exe", root = false, winePrefix = true))
+        assertEquals(MemoryReadout.ProcessGroup.LAUNCHER, MemoryReadout.group("launcher.olr", root = true, winePrefix = false))
+    }
+
+    @Test fun readsKernelPressureAndLeavesUnavailableValuesMissing() {
+        val psi = "some avg10=7.23 avg60=2.31 avg300=0.48 total=43198\nfull avg10=3.02 avg60=0.20 avg300=0.10 total=9876"
+        assertEquals(7.23, MemoryReadout.pressureAverage(psi, "some")!!, 0.0)
+        assertEquals(3.02, MemoryReadout.pressureAverage(psi, "full")!!, 0.0)
+        assertNull(MemoryReadout.pressureAverage("", "some"))
+    }
+
+    @Test fun unavailableRollupMetricsDoNotBecomeZerosOrUseUnproportionalSwap() {
+        val memory = MemoryReadout.ProcessMemory()
+        memory.add("VmRSS: 200 kB\nVmSwap: 90 kB", "Rss: 196 kB\nPss: 100 kB\nSwapPss: 0 kB")
+        memory.add("VmRSS: 80 kB\nVmSwap: 61 kB", "")
+        assertEquals(2, memory.processes)
+        assertEquals(276L, memory.sum(MemoryReadout.ProcessMetric.RSS))
+        assertEquals(2, memory.count(MemoryReadout.ProcessMetric.RSS))
+        assertEquals(100L, memory.sum(MemoryReadout.ProcessMetric.PSS))
+        assertEquals(1, memory.count(MemoryReadout.ProcessMetric.PSS))
+        assertEquals(0L, memory.sum(MemoryReadout.ProcessMetric.SWAP_PSS))
+        assertEquals(1, memory.count(MemoryReadout.ProcessMetric.SWAP_PSS))
+        assertNull(memory.sum(MemoryReadout.ProcessMetric.PSS_ANON))
+    }
+
+    @Test fun anticipatesFallingHeadroomOnlyOnTwelveGbClassDevicesAndWithCooldown() {
+        val device = MemoryReadout.Device(11_379_920, 1400 * 1024, 0, 0)
+        val previous = device.copy(availableKb = 1600 * 1024)
+        assertTrue(OlrMemoryPolicy.shouldTrim(device, previous, 5000, null))
+        assertFalse(OlrMemoryPolicy.shouldTrim(device, device, 5000, null))
+        assertFalse(OlrMemoryPolicy.shouldTrim(device, previous, 5000, 0))
+        assertFalse(OlrMemoryPolicy.shouldTrim(device.copy(totalKb = 8L * 1024 * 1024), previous, 5000, null))
+        assertTrue(OlrMemoryPolicy.shouldTrim(device.copy(availableKb = 895 * 1024), null, 5000, null))
     }
 
     @Test fun theLogLineSaysEveryPartInMegabytes() {
         val device = MemoryReadout.Device(totalKb = 11_379_920, availableKb = 1_048_576, swapTotalKb = 16_777_212, swapFreeKb = 8_388_606)
         val split = MemoryReadout.Split(gameKb = 2_097_152, droiddeckKb = 524_288, gpuKb = 3_145_728)
         assertEquals(
-            "used 10089/11113 MB, available 1024 MB, swap 8191/16383 MB | game 2048, droiddeck 512, android 4457, gpu 3072 MB",
+            "used 10089/11113 MB, available 1024 MB, swap 8191/16383 MB | game 2048, launcher tree 512 MB (anon/shmem RSS), device KGSL 3072 MB",
             MemoryLog.line(device, split),
         )
-        assertTrue(MemoryLog.line(device, split.copy(gpuKb = null)).endsWith("gpu ? MB"))
+        assertTrue(MemoryLog.line(device, split.copy(gpuKb = null)).endsWith("device KGSL ? MB"))
     }
 }

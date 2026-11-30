@@ -204,12 +204,17 @@ object ProtonExtras {
     private fun keepBionicCurrent(context: Context) {
         if (SessionState.running) return
         val tool = tools.firstOrNull { it.id == BIONIC } ?: return
-        val newest = installedAll(context, tool).lastOrNull() ?: return
-        runCatching { ProtonDefault.keepBionicCurrent(context, tool.prefix, newest) }.onFailure { Log.w(TAG, "bionic default and picks", it) }
+        val installed = installedAll(context, tool)
+        val newest = installed.lastOrNull { !it.endsWith(ExperimentalProtons.LOCAL_BIONIC_SUFFIX) }
+            ?: installed.lastOrNull() ?: return
+        val localBuilds = installed.filter { it.endsWith(ExperimentalProtons.LOCAL_BIONIC_SUFFIX) }.toSet()
+        runCatching { ProtonDefault.keepBionicCurrent(context, tool.prefix, newest, localBuilds) }.onFailure { Log.w(TAG, "bionic default and picks", it) }
     }
 
     private fun replaceOlder(context: Context, tool: Tool) {
-        val all = installedAll(context, tool)
+        val all = installedAll(context, tool).filterNot {
+            tool.id == BIONIC && it.endsWith(ExperimentalProtons.LOCAL_BIONIC_SUFFIX)
+        }
         val newest = all.lastOrNull() ?: return
         val older = all.dropLast(1)
         if (older.isEmpty()) return

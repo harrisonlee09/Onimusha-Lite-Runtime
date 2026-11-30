@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="olr_app_name" translatable="false">Onimusha Lite Runtime</string>
+    <string name="olr_bionic_requires_native" translatable="false">Enable Run without proot before installing DroidDeck-Bionic.</string>
+    <string name="olr_steam_software" translatable="false">Steam software web compositing</string>
+    <string name="olr_steam_software_hint" translatable="false">Applies to the next Steam session. Steam and its login UI stay active.</string>
+    <string name="olr_aggressive_memory" translatable="false">Aggressive Low Memory Mode (12 GB)</string>
+    <string name="olr_aggressive_memory_hint" translatable="false">Trim launcher image memory when available RAM is low or falling.</string>
+    <string name="olr_file_cache_advice" translatable="false">Experimental image file cache advice</string>
+    <string name="olr_file_cache_advice_hint" translatable="false">Advise the kernel about launcher image files under memory pressure. Image files stay on disk.</string>
+    <string name="olr_memory_hud_processes" translatable="false">Wine %1$s · launcher tree %2$s GB (RSS anon/shmem)</string>
+</resources>
