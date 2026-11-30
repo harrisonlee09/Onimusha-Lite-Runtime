@@ -17,9 +17,13 @@ public sealed class OniTexture
     public int Format { get; }
     public int Levels => mips.Length;
     public long BlockBytes { get; }
+    private const uint StreamingBits = (uint)(ReeLib.Tex.TexFlags.IsStreaming | ReeLib.Tex.TexFlags.StreamedMipBits);
+    public bool HasStreamingMetadata => ((uint)Read32(28) & StreamingBits) != 0;
+    private bool HasStreamingFlag => ((uint)Read32(28) & (uint)ReeLib.Tex.TexFlags.IsStreaming) != 0;
+    private int ExtraMips => (int)(((uint)Read32(28) & (uint)ReeLib.Tex.TexFlags.StreamedMipBits) >> 13);
     private record struct Mip(int Offset, int Pitch, int Size);
 
-    private OniTexture(byte[] bytes)
+    private OniTexture(byte[] bytes, bool allowStreaming)
     {
         if (TexFile.GetPrimarySerializerVersion(new GameIdentifier(nameof(GameName.oniws))) != ReeLib.Tex.TexSerializerVersion.Modern ||
             TexFile.GetFileExtension(TexFile.GetGameVersionConfigs(new GameIdentifier(nameof(GameName.oniws)))[0]) != Version)
@@ -37,8 +41,7 @@ public sealed class OniTexture
             throw new InvalidDataException("non-single-2d");
         if (Read32(20) != -1 || data[32] != 0 || data[33] != 0)
             throw new InvalidDataException("unsupported-swizzle");
-        const uint streamingBits = (uint)(ReeLib.Tex.TexFlags.IsStreaming | ReeLib.Tex.TexFlags.StreamedMipBits);
-        if (((uint)Read32(28) & streamingBits) != 0)
+        if (HasStreamingMetadata && !allowStreaming)
             throw new InvalidDataException("streaming-flag");
 
         Format = Read32(16);
@@ -75,7 +78,30 @@ public sealed class OniTexture
         BlockBytes = gpuBytes;
     }
 
-    public static OniTexture Read(byte[] bytes) => new(bytes);
+    public static OniTexture Read(byte[] bytes, bool allowStreaming = false) => new(bytes, allowStreaming);
+
+    internal static void ValidatePair(OniTexture baseTexture, OniTexture fullTexture)
+    {
+        int extra = baseTexture.ExtraMips;
+        if (!baseTexture.HasStreamingFlag || extra == 0 || fullTexture.HasStreamingMetadata ||
+            baseTexture.Format != fullTexture.Format || fullTexture.Levels != baseTexture.Levels + extra ||
+            Dimension(fullTexture.Width, extra) != baseTexture.Width ||
+            Dimension(fullTexture.Height, extra) != baseTexture.Height)
+            throw new InvalidDataException("unsupported-streaming-pair-metadata");
+
+        for (int mip = 0; mip < baseTexture.Levels; mip++)
+        {
+            var small = baseTexture.mips[mip];
+            var large = fullTexture.mips[mip + extra];
+            int rowBytes = baseTexture.RowBytes(baseTexture.Width, mip);
+            for (int row = 0; row < Rows(baseTexture.Height, mip); row++)
+            {
+                if (!baseTexture.data.AsSpan(small.Offset + row * small.Pitch, rowBytes)
+                        .SequenceEqual(fullTexture.data.AsSpan(large.Offset + row * large.Pitch, rowBytes)))
+                    throw new InvalidDataException("streaming-pair-payload-mismatch");
+            }
+        }
+    }
     private int Read16(int offset) => BinaryPrimitives.ReadInt16LittleEndian(data.AsSpan(offset));
     private int Read32(int offset) => BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(offset));
     private static int Dimension(int length, int level) => Math.Max(1, length >> level);
@@ -117,7 +143,7 @@ public sealed class OniTexture
             BinaryPrimitives.WriteInt32LittleEndian(target.AsSpan(entry + 8), mip.Pitch);
             BinaryPrimitives.WriteInt32LittleEndian(target.AsSpan(entry + 12), mip.Size);
         }
-        var reread = Read(target);
+        var reread = Read(target, HasStreamingMetadata);
         if (reread.Format != Format || reread.Levels != Levels - firstLevel ||
             !target.AsSpan(start).SequenceEqual(data.AsSpan(mips[firstLevel].Offset)))
             throw new InvalidDataException("texture-round-trip-validation-failed");

@@ -38,7 +38,9 @@ internal static class SelfTest
             File.WriteAllLines(catalog, [path, paired, companion, ui]);
             var writer = new PakWriter { IncludeFileListManifest = false };
             writer.AddFile(path, original);
-            writer.AddFile(paired, original);
+            byte[] originalBase = texture.Rewrite(1);
+            BinaryPrimitives.WriteUInt32LittleEndian(originalBase.AsSpan(28), 1 | (1 << 13));
+            writer.AddFile(paired, originalBase);
             writer.AddFile(companion, original);
             writer.AddFile(ui, original);
             writer.SaveTo(Path.Combine(game, "re_chunk_000.pak"));
@@ -48,6 +50,40 @@ internal static class SelfTest
             var bytes = File.ReadAllBytes(Path.Combine(output, path));
             Require(bytes.SequenceEqual(texture.Rewrite(1)), "Patch compression and retained bytes");
             Require(!Directory.Exists(Path.Combine(game, "natives")), "Optimize leaves game unchanged");
+
+            string streamingOutput = Path.Combine(root, "paired-patch");
+            Require(Program.Process(game, catalog, "strong", 1024, 16 << 20, streamingOutput, "",
+                enableStreaming: true) == 0, "Optimize matching streaming pair");
+            Program.VerifyPayload(streamingOutput);
+            var pairedManifest = PatchOperations.Verify(streamingOutput);
+            Require(pairedManifest.Files.Length == 3, "Streaming output has both partners plus ordinary texture");
+            var newLow = OniTexture.Read(File.ReadAllBytes(Path.Combine(streamingOutput, paired)), true);
+            var newFull = OniTexture.Read(File.ReadAllBytes(Path.Combine(streamingOutput, companion)));
+            OniTexture.ValidatePair(newLow, newFull);
+            Require(newLow.Width == 512 && newFull.Width == 1024, "Pair keeps its mip delta");
+            var badPair = (byte[])originalBase.Clone();
+            badPair[^1] ^= 1;
+            try
+            {
+                OniTexture.ValidatePair(OniTexture.Read(badPair, true), texture);
+                throw new InvalidOperationException("Expected mismatch rejection.");
+            }
+            catch (InvalidDataException ex) when (ex.Message == "streaming-pair-payload-mismatch")
+            {
+            }
+
+            string incomplete = Path.Combine(root, "incomplete");
+            Directory.CreateDirectory(Path.Combine(incomplete, Path.GetDirectoryName(paired)!));
+            File.Copy(Path.Combine(streamingOutput, paired), Path.Combine(incomplete, paired));
+            PatchOperations.WriteManifest(incomplete, [paired]);
+            try
+            {
+                Program.VerifyPayload(incomplete);
+                throw new InvalidOperationException("Expected missing streaming partner rejection.");
+            }
+            catch (InvalidDataException ex) when (ex.Message.StartsWith("Incomplete streaming pair:", StringComparison.Ordinal))
+            {
+            }
 
             string denied = Path.Combine(root, "denied");
             Directory.CreateDirectory(Path.Combine(denied, Path.GetDirectoryName(path)!));

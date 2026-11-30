@@ -1,0 +1,90 @@
+name: OTRS Linux and Android Phase 2
+on:
+  workflow_dispatch:
+  push:
+    branches: [olr-native-phase2]
+    paths:
+      - '.github/workflows/otrs-linux.yml'
+      - 'tools/otrs/**'
+      - 'tools/otrs-tests/**'
+      - 'docs/phase2-*.md'
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    if: github.ref == 'refs/heads/olr-native-phase2'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+      - uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+      - name: Run host tests and build both Linux targets
+        run: |
+          set -euo pipefail
+          git clone https://github.com/kagenocookie/RE-Engine-Lib.git "$RUNNER_TEMP/ree-lib"
+          git -C "$RUNNER_TEMP/ree-lib" checkout --detach 9fe1901968d6b2aff91c6ef34ac2a3b7af714cff
+          git -C "$RUNNER_TEMP/ree-lib" submodule update --init --recursive
+          dotnet run --project tools/otrs-tests/Otrs.PatchTests.csproj -c Release
+          dotnet run --project tools/otrs/Otrs.csproj -c Release -p:REELibRoot="$RUNNER_TEMP/ree-lib" -- self-test
+          mkdir out
+          for arch in arm64 x64 bionic-arm64; do
+            dotnet publish tools/otrs/Otrs.csproj -c Release -r "linux-$arch" --self-contained true \
+              -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None -p:InvariantGlobalization=true \
+              -p:REELibRoot="$RUNNER_TEMP/ree-lib" -o "$RUNNER_TEMP/linux-$arch"
+          done
+          file "$RUNNER_TEMP/linux-arm64/otrs" | grep -E 'ELF 64-bit.*ARM aarch64'
+          file "$RUNNER_TEMP/linux-x64/otrs" | grep -E 'ELF 64-bit.*x86-64'
+          file "$RUNNER_TEMP/linux-bionic-arm64/otrs" | grep -E 'ELF 64-bit.*ARM aarch64'
+          readelf -l "$RUNNER_TEMP/linux-bionic-arm64/otrs" | grep -F '/system/bin/linker64'
+          tar -C "$RUNNER_TEMP/linux-bionic-arm64" -czf out/otrs-android-arm64-experimental.tar.gz otrs
+      - name: Execute both binaries in Debian Bullseye
+        run: |
+          set -euo pipefail
+          image=debian@sha256:6f519a81440354a85eb592c5f32109ab80605f6b892455983a6f618bf87fabe9
+          for arch in arm64 x64; do
+            platform=linux/arm64
+            if [[ "$arch" == x64 ]]; then platform=linux/amd64; fi
+            docker run --rm --platform "$platform" --network none \
+              -v "$RUNNER_TEMP/linux-$arch:/otrs:ro" "$image" /otrs/otrs self-test \
+              | tee "out/otrs-linux-$arch-test.txt"
+            tar -C "$RUNNER_TEMP/linux-$arch" -czf "out/otrs-linux-$arch.tar.gz" otrs
+          done
+      - name: Stage source, notices and verification material
+        run: |
+          set -euo pipefail
+          git archive --format=tar.gz --output=out/OTRS-Phase2-source.tar.gz HEAD tools/otrs tools/otrs-tests
+          cp tools/otrs/README.md docs/phase2-*.md out/
+          cp "$RUNNER_TEMP/ree-lib/LICENSE" out/REE-Lib-LICENSE
+      - name: ClamAV scan Linux packages and source
+        run: |
+          set -euo pipefail
+          image=clamav/clamav@sha256:55e069d518bf0306ed598f1b8a3c686ec48dfa58361af2515ecc95df1ae0e9a8
+          docker run --rm --network none --user 0:0 --entrypoint clamscan \
+            -v "$PWD/out:/out:ro" "$image" --infected --alert-exceeds-max=yes --fail-if-cvd-older-than=7 \
+            --max-filesize=512M --max-scansize=1024M --max-scantime=300000 \
+            /out/otrs-linux-arm64.tar.gz /out/otrs-linux-x64.tar.gz /out/otrs-android-arm64-experimental.tar.gz \
+            /out/OTRS-Phase2-source.tar.gz \
+            | tee out/ClamAV.txt
+      - name: Generate and verify SHA-256
+        run: |
+          cd out
+          find . -type f -print0 | sort -z | xargs -0 sha256sum > ../otrs-sha256sums
+          mv ../otrs-sha256sums SHA256SUMS
+          sha256sum --strict --check SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OTRS-Phase2-Linux-and-Android
+          path: out/
+          if-no-files-found: error
+          retention-days: 30

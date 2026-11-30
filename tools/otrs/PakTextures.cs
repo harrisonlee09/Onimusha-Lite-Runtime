@@ -7,6 +7,12 @@ internal static class PakTextures
 {
     internal const string Suffix = ".tex.251111100";
     internal const string Prefix = "natives/stm/";
+    internal const string StreamingPrefix = Prefix + "streaming/";
+    internal static bool IsCompanionPath(string path) =>
+        path.StartsWith(StreamingPrefix, StringComparison.OrdinalIgnoreCase);
+    internal static string CompanionPath(string path) => StreamingPrefix + path[Prefix.Length..];
+    internal static string BasePath(string companion) => Prefix + companion[StreamingPrefix.Length..];
+
     private const int MaximumEntries = 2_000_000;
 
     internal static Dictionary<ulong, string> LoadCatalog(string file)

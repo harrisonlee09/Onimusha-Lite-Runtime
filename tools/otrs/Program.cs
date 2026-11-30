@@ -41,7 +41,7 @@ internal static class Program
                 otrs self-test
                 otrs install --game-dir DIR --patch DIR --experimental-loose
                 otrs uninstall --game-dir DIR
-                scan and optimize accept --max-entry-mib N (default 64, range 1–128)
+                scan and optimize accept --max-entry-mib N (default 64, range 1–128) and --experimental-streaming
                 """);
             return 0;
         }
@@ -54,7 +54,7 @@ internal static class Program
                 string key = args[i];
                 if (!key.StartsWith("--", StringComparison.Ordinal))
                     throw new ArgumentException($"Expected an option, got {key}.");
-                string value = key == "--experimental-loose" ? "true" :
+                string value = key is "--experimental-loose" or "--experimental-streaming" ? "true" :
                     (++i < args.Length && !args[i].StartsWith("--", StringComparison.Ordinal) ? args[i] :
                     throw new ArgumentException($"Missing value for {key}."));
                 if (!options.TryAdd(key, value))
@@ -84,8 +84,9 @@ internal static class Program
                         throw new ArgumentException("Unknown profile.");
                     if (!int.TryParse(Optional("--max-entry-mib", "64"), out int limit) || limit is < 1 or > 128)
                         throw new ArgumentException("Entry budget must be 1–128 MiB.");
+                    bool paired = Optional("--experimental-streaming", "") == "true";
                     CheckOptions();
-                    return Process(game, catalog, profile, cap, limit << 20, output, report);
+                    return Process(game, catalog, profile, cap, limit << 20, output, report, paired);
                 case "self-test":
                     CheckOptions();
                     SelfTest.Run();
@@ -127,15 +128,28 @@ internal static class Program
         }
     }
 
-    private static void VerifyPayload(string patch)
+    internal static void VerifyPayload(string patch)
     {
         string root = PatchOperations.ExistingDirectory(patch);
-        foreach (var file in PatchOperations.Verify(root).Files)
-            OniTexture.Read(File.ReadAllBytes(PatchOperations.CheckedPath(root, file.RelativePath)));
+        var files = PatchOperations.Verify(root).Files
+            .ToDictionary(file => file.RelativePath, StringComparer.OrdinalIgnoreCase);
+        foreach (var file in files.Values)
+        {
+            if (PakTextures.IsCompanionPath(file.RelativePath)) continue;
+            var texture = OniTexture.Read(File.ReadAllBytes(PatchOperations.CheckedPath(root, file.RelativePath)), true);
+            PatchTexture? companion = null;
+            if (file.RelativePath.StartsWith(PakTextures.Prefix, StringComparison.OrdinalIgnoreCase))
+                files.TryGetValue(PakTextures.CompanionPath(file.RelativePath), out companion);
+            if (texture.HasStreamingMetadata != (companion is not null))
+                throw new InvalidDataException($"Incomplete streaming pair: {file.RelativePath}");
+            if (companion is not null)
+                OniTexture.ValidatePair(texture, OniTexture.Read(
+                    File.ReadAllBytes(PatchOperations.CheckedPath(root, companion.RelativePath))));
+        }
     }
 
     internal static int Process(string gameDir, string catalog, string profile, int cap, int entryBudget,
-        string outputDir, string reportDir)
+        string outputDir, string reportDir, bool enableStreaming = false)
     {
         string game = PatchOperations.ExistingDirectory(gameDir);
         string output = outputDir.Length == 0 ? "" : PrepareDirectory(outputDir, game);
@@ -150,6 +164,7 @@ internal static class Program
         var report = new Report { Profile = profile, CatalogTextures = paths.Count };
         var written = new List<string>();
         var seen = new HashSet<ulong>();
+        var earlierCompanions = new HashSet<ulong>();
         bool interrupted = false;
         ConsoleCancelEventHandler stop = (_, args) => { args.Cancel = true; Volatile.Write(ref interrupted, true); };
         Console.CancelKeyPress += stop;
@@ -169,7 +184,14 @@ internal static class Program
                 using var pak = OpenArchive(game, pakPath, paths, report);
                 if (pak == null)
                     break; // A failed higher-priority archive can shadow entries of every lower-priority archive.
-                foreach (var entry in pak.Entries)
+                var companions = pak.Entries.Where(e => PakTextures.IsCompanionPath(e.path!))
+                    .GroupBy(e => e.CombinedHash).ToDictionary(g => g.Key, g => g.ToArray());
+                var ambiguousBaseHashes = enableStreaming
+                    ? pak.Entries.Where(e => !PakTextures.IsCompanionPath(e.path!)).GroupBy(e => e.CombinedHash)
+                        .Where(group => group.Skip(1).Any()).Select(group => group.Key).ToHashSet()
+                    : null;
+                var pairedChanges = new HashSet<ulong>();
+                foreach (var entry in pak.Entries.OrderBy(e => PakTextures.IsCompanionPath(e.path!)))
                 {
                     if (Volatile.Read(ref interrupted)) break;
                     if (!seen.Add(entry.CombinedHash)) continue;
@@ -177,11 +199,21 @@ internal static class Program
                     report.FoundTextures++;
                     try
                     {
-                        // Streaming pairs require a separate joint interpretation of the stream data and base header.
-                        if (path.StartsWith(PakTextures.Prefix + "streaming/", StringComparison.OrdinalIgnoreCase) ||
-                            paths.ContainsKey(PakUtils.GetFilepathHash(PakTextures.Prefix + "streaming/" + path[PakTextures.Prefix.Length..])))
+                        if (PakTextures.IsCompanionPath(path))
                         {
-                            Increment(report.Excluded, "streaming-pair");
+                            if (!pairedChanges.Contains(entry.CombinedHash)) Increment(report.Excluded, "streaming-pair");
+                            continue;
+                        }
+                        var companionHash = PakUtils.GetFilepathHash(PakTextures.CompanionPath(path));
+                        if (paths.ContainsKey(companionHash))
+                        {
+                            if (!enableStreaming || !IsMaterialPath(path))
+                                throw new InvalidDataException("streaming-pair");
+                            if (ambiguousBaseHashes?.Contains(entry.CombinedHash) == true ||
+                                earlierCompanions.Contains(companionHash) || !companions.TryGetValue(companionHash, out var candidate) || candidate.Length != 1)
+                                throw new InvalidDataException("streaming-pair-cross-archive-or-ambiguous");
+                            if (OptimizePair(pak, entry, candidate[0], cap, entryBudget, output, written, report))
+                                pairedChanges.Add(companionHash);
                             continue;
                         }
                         if (!IsMaterialPath(path))
@@ -226,6 +258,7 @@ internal static class Program
                         Increment(report.Excluded, "resource-exceeds-output-cap");
                     }
                 }
+                earlierCompanions.UnionWith(companions.Keys);
             }
         }
         finally
@@ -251,6 +284,57 @@ internal static class Program
         if (output.Length != 0)
             PatchOperations.WriteManifest(output, written);
         return 0;
+    }
+
+    private static bool OptimizePair(PakFile pak, ReeLib.Pak.PakEntry baseEntry, ReeLib.Pak.PakEntry companion,
+        int cap, int budget, string output, List<string> written, Report report)
+    {
+        if (baseEntry.decompressedSize is <= 0 || companion.decompressedSize is <= 0 ||
+            baseEntry.decompressedSize > budget || companion.decompressedSize > budget - baseEntry.decompressedSize)
+            throw new InvalidDataException("streaming-pair-size-limit");
+
+        string basePath = baseEntry.path!;
+        string streamPath = companion.path!;
+        PatchOperations.ValidateTexturePath(basePath);
+        PatchOperations.ValidateTexturePath(streamPath);
+        byte[] originalBase = PakTextures.ReadTexture(pak, baseEntry, budget);
+        byte[] originalFull = PakTextures.ReadTexture(pak, companion, budget);
+        var low = OniTexture.Read(originalBase, true);
+        var full = OniTexture.Read(originalFull);
+        OniTexture.ValidatePair(low, full);
+        report.ParsedTextures += 2;
+        Increment(report.ResolutionCounts, $"{low.Width}x{low.Height}");
+        Increment(report.ResolutionCounts, $"{full.Width}x{full.Height}");
+        string format = ((ReeLib.DDS.DxgiFormat)full.Format).ToString();
+        Increment(report.FormatCounts, format);
+        Increment(report.FormatCounts, format);
+        int level = full.SelectLevel(cap);
+        if (level == 0)
+        {
+            Increment(report.Excluded, "within-profile-cap");
+            return false;
+        }
+        if (level >= low.Levels)
+            throw new InvalidDataException("streaming-pair-insufficient-base-mips");
+
+        // Trimming both chains by the same amount retains the existing streaming mip delta and flags.
+        if (output.Length != 0)
+        {
+            byte[] resizedBase = low.Rewrite(level);
+            byte[] resizedFull = full.Rewrite(level);
+            OniTexture.ValidatePair(OniTexture.Read(resizedBase, true), OniTexture.Read(resizedFull));
+            WriteOrResume(output, basePath, resizedBase);
+            WriteOrResume(output, streamPath, resizedFull);
+            written.Add(basePath);
+            written.Add(streamPath);
+        }
+
+        report.Changed += 2;
+        report.OriginalDataBytes += originalBase.Length + (long)originalFull.Length;
+        report.OptimizedDataBytes += low.OutputSize(level) + (long)full.OutputSize(level);
+        // Base and companion share logical mip coverage and only the full chain is counted in the estimate.
+        report.EstimatedGpuTextureBytesSaved += full.BlockBytes - full.RetainedBlockBytes(level);
+        return true;
     }
 
     private static ReeLib.PakFile? OpenArchive(string game, string path, Dictionary<ulong, string> paths, Report report)

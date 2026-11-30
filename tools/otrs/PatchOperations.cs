@@ -226,6 +226,13 @@ public static class PatchOperations
             if (!paths.Add(texture.RelativePath))
                 throw new InvalidDataException($"Duplicate patch path: {texture.RelativePath}");
         }
+        foreach (string path in paths)
+        {
+            const string streamPrefix = "natives/stm/streaming/";
+            if (path.StartsWith(streamPrefix, StringComparison.OrdinalIgnoreCase) &&
+                !paths.Contains("natives/stm/" + path[streamPrefix.Length..]))
+                throw new InvalidDataException($"Streaming companion is missing its base texture: {path}");
+        }
     }
 
     internal static void ValidateTexturePath(string? relativePath)
@@ -234,8 +241,10 @@ public static class PatchOperations
             !relativePath.EndsWith(".tex.251111100", StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException($"Unexpected patch path: {relativePath}");
         string[] segments = relativePath.Split('/');
-        if (segments.Length < 3 || segments.Any(segment => !IsSafeSegment(segment) ||
-            segment.Equals("streaming", StringComparison.OrdinalIgnoreCase)))
+        bool streamPath = relativePath.StartsWith("natives/stm/streaming/", StringComparison.OrdinalIgnoreCase);
+        if (segments.Length < (streamPath ? 4 : 3) ||
+            segments.Where((_, index) => !streamPath || index != 2).Any(segment =>
+                !IsSafeSegment(segment) || segment.Equals("streaming", StringComparison.OrdinalIgnoreCase)))
             throw new InvalidDataException($"Unsafe or unsupported patch path: {relativePath}");
     }
 
