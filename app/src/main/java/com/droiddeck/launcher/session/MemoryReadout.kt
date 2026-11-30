@@ -267,7 +267,7 @@ object MemoryLog {
                         device.reclaimableSlabKb ?: "",
                         device.sharedKb ?: "",
                         split.gpuKb ?: "",
-                        split.gpuKb?.let { gpu -> previousGpu?.let { gpu - it } } ?: "",
+                        split.gpuKb?.let { currentGpu -> previousGpu?.let { currentGpu - it } } ?: "",
                         MemoryReadout.pressureAverage(pressure, "some") ?: "",
                         MemoryReadout.pressureAverage(pressure, "full") ?: "",
                     ) + groups.flatMap { group ->
