@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <AssemblyName>otrs</AssemblyName>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <REELibRoot Condition="'$(REELibRoot)' == ''">$(MSBuildThisFileDirectory)../../../RE-Engine-Lib</REELibRoot>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="$(REELibRoot)/REE-Lib/REE-Lib.csproj" />
+  </ItemGroup>
+</Project>

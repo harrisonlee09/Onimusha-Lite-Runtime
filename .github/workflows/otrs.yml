@@ -1,0 +1,55 @@
+name: OTRS Windows x64
+on:
+  workflow_dispatch:
+  push:
+    branches: [olr-native-phase1]
+    paths:
+      - '.github/workflows/otrs.yml'
+      - 'tools/otrs/**'
+      - 'tools/otrs-tests/**'
+
+permissions:
+  contents: read
+
+jobs:
+  otrs-windows:
+    if: github.ref == 'refs/heads/olr-native-phase1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+      - name: Test patch ownership and rollback
+        run: dotnet run --project tools/otrs-tests/Otrs.PatchTests.csproj -c Release
+      - name: Pin REE-Lib source and build Windows x64
+        run: |
+          set -euo pipefail
+          git clone https://github.com/kagenocookie/RE-Engine-Lib.git "$RUNNER_TEMP/ree-lib"
+          git -C "$RUNNER_TEMP/ree-lib" checkout --detach 9fe1901968d6b2aff91c6ef34ac2a3b7af714cff
+          git -C "$RUNNER_TEMP/ree-lib" submodule update --init --recursive
+          dotnet run --project tools/otrs/Otrs.csproj -c Release -p:REELibRoot="$RUNNER_TEMP/ree-lib" -- self-test
+          dotnet publish tools/otrs/Otrs.csproj -c Release -r win-x64 --self-contained true \
+            -p:PublishSingleFile=true -p:REELibRoot="$RUNNER_TEMP/ree-lib" -o otrs-out
+          file otrs-out/*.exe | grep -E 'PE32\+.*x86-64'
+      - name: Stage tool source and license
+        run: |
+          set -euo pipefail
+          git archive --format=tar.gz --output=otrs-out/OTRS-source.tar.gz HEAD tools/otrs tools/otrs-tests
+          cp tools/otrs/README.md otrs-out/
+          cp "$RUNNER_TEMP/ree-lib/LICENSE" otrs-out/REE-Lib-LICENSE
+          cd otrs-out
+          find . -type f -print0 | sort -z | xargs -0 sha256sum > ../otrs-sha256sums
+          mv ../otrs-sha256sums SHA256SUMS
+          sha256sum --strict --check SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OTRS-Windows-x64
+          path: otrs-out/
+          if-no-files-found: error
+          retention-days: 30
