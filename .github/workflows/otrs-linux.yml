@@ -30,9 +30,6 @@ jobs:
           dotnet-version: |
             8.0.x
             10.0.x
-      - uses: docker/setup-qemu-action@v3
-        with:
-          platforms: arm64
       - name: Run host tests and build both Linux targets
         run: |
           set -euo pipefail
@@ -55,14 +52,32 @@ jobs:
       - name: Execute both binaries in Debian Bullseye
         run: |
           set -euo pipefail
-          image=debian@sha256:6f519a81440354a85eb592c5f32109ab80605f6b892455983a6f618bf87fabe9
+          emulator=tonistiigi/binfmt@sha256:465d3fdd28d0f2b871ba4b4ec98bd183292e96167f00d9fd40bd249f8632d705
+          docker pull "$emulator"
+          container=$(docker create "$emulator")
+          docker cp "$container:/usr/bin/qemu-aarch64" "$RUNNER_TEMP/qemu-aarch64"
+          docker rm "$container"
+
+          arm_image=debian@sha256:32fc609441a9c8417b2bb5faa62a60afd6af19013e8e82fdeed5d08dc7ac1ad9
+          x64_image=debian@sha256:c0a2ad73611131275b0e9a2e7544cfe3725f4268d4085d8c6f61fdd55aef7917
+          docker run --rm --platform linux/arm64 --network none --entrypoint /qemu \
+            -v "$RUNNER_TEMP/qemu-aarch64:/qemu:ro" \
+            -v "$RUNNER_TEMP/linux-arm64:/otrs:ro" "$arm_image" /otrs/otrs self-test \
+            2>&1 | tee out/otrs-linux-arm64-test.txt
+          docker run --rm --platform linux/amd64 --network none \
+            -v "$RUNNER_TEMP/linux-x64:/otrs:ro" "$x64_image" /otrs/otrs self-test \
+            2>&1 | tee out/otrs-linux-x64-test.txt
           for arch in arm64 x64; do
-            platform=linux/arm64
-            if [[ "$arch" == x64 ]]; then platform=linux/amd64; fi
-            docker run --rm --platform "$platform" --network none \
-              -v "$RUNNER_TEMP/linux-$arch:/otrs:ro" "$image" /otrs/otrs self-test \
-              | tee "out/otrs-linux-$arch-test.txt"
             tar -C "$RUNNER_TEMP/linux-$arch" -czf "out/otrs-linux-$arch.tar.gz" otrs
+          done
+      - name: Record Linux execution failure
+        if: failure()
+        run: |
+          for log in out/otrs-linux-*-test.txt; do
+            if [ -f "$log" ]; then
+              printf '### %s\n\n' "$log" >> "$GITHUB_STEP_SUMMARY"
+              sed 's/^/    /' "$log" >> "$GITHUB_STEP_SUMMARY"
+            fi
           done
       - name: Stage source, notices and verification material
         run: |
