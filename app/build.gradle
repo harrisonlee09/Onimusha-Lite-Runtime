@@ -82,7 +82,8 @@ def buildBranch = providers.environmentVariable('GITHUB_HEAD_REF').getOrNull()?.
     ?: gitValue(['branch', '--show-current']) ?: ''
 def escapeJava = { String value -> value.replace('\\', '\\\\').replace('"', '\\"').replace('\n', ' ').replace('\r', ' ') }
 def ciBuild = providers.environmentVariable('GITHUB_ACTIONS').getOrNull() == 'true'
-def releaseSigner = rootProject.file('keystore/release-signer.sha256').text.trim()
+def releaseSigner = (providers.environmentVariable('OLR_RELEASE_CERT_SHA256').getOrNull() ?: '').trim().toLowerCase(Locale.ROOT) ?: ('0' * 64)
+if (releaseSigner && !(releaseSigner ==~ /[0-9a-f]{64}/)) throw new GradleException('Invalid OLR release certificate SHA-256')
 def commitTime = (gitValue(['show', '-s', '--format=%ct', '--end-of-options', sourceCommit]) ?: '0').with { it.isLong() ? it : '0' }
 def desktopKde = rootProject.file('tools/desktop-kde/release.env').readLines()
     .findAll { it.contains('=') && !it.startsWith('#') }
@@ -132,8 +133,8 @@ android {
         applicationId "com.droiddeck.launcher.olr"
         minSdkVersion 26
         targetSdkVersion 34
-        versionCode 1
-        versionName "0.1.0"
+        versionCode 2
+        versionName "0.2.0"
         buildConfigField "String", "BUILD_LABEL", "\"${escapedBuildLabel}\""
         buildConfigField "String", "SOURCE_COMMIT", "\"${sourceCommit}\""
         buildConfigField "int", "PR_NUMBER", "${prNumber}"
@@ -198,7 +199,6 @@ android {
         }
         release {
             minifyEnabled false
-            signingConfig signingConfigs.testkey
         }
     }
 

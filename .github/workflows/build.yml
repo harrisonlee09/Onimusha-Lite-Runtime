@@ -3,7 +3,7 @@ run-name: ${{ github.event_name == 'pull_request' && format('building pr {0} on 
 
 on:
   push:
-    branches: [ main, olr-v0.1.0-droiddeck-0.7.11 ]
+    branches: [ olr-v0.2.0 ]
     paths-ignore:
       - '**/*.md'
       - 'LICENSE'
@@ -32,7 +32,7 @@ permissions:
   pull-requests: write
 
 concurrency:
-  group: build-${{ github.event.pull_request.number || (github.event_name == 'push' && 'main') || github.run_id }}
+  group: build-${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref_name) || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
 
 jobs:
@@ -699,19 +699,20 @@ jobs:
         env:
           DROIDDECK_BUILD_LABEL: ${{ steps.build-label.outputs.label }}
           SGDB_API_KEY: ${{ secrets.SGDB_API_KEY }}
+          OLR_RELEASE_CERT_SHA256: ${{ vars.OLR_RELEASE_CERT_SHA256 }}
         run: |
-          set -o pipefail
+          set -euo pipefail
           python3 tools/powervr/fetch.py
           python3 tools/release/runtime_inputs.py record
           ./gradlew assembleRelease --console=plain -PndkVersion="$NDK_VERSION" 2>&1 | tee /tmp/build.log
-          python3 tools/release/check_session_assets.py app/build/outputs/apk/release/app-release.apk
-          python3 tools/release/runtime_inputs.py apk app/build/outputs/apk/release/app-release.apk
+          python3 tools/release/check_session_assets.py app/build/outputs/apk/release/app-release-unsigned.apk
+          python3 tools/release/runtime_inputs.py apk app/build/outputs/apk/release/app-release-unsigned.apk
 
       - name: Check the store engines' library
         run: |
           set -euo pipefail
           NDK="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-$ANDROID_NDK_ROOT}}"
-          python3 tools/release/check_android_libraries.py app/build/outputs/apk/release/app-release.apk \
+          python3 tools/release/check_android_libraries.py app/build/outputs/apk/release/app-release-unsigned.apk \
             --readelf "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
           git diff --stat -- app/src/main/rust/stores/Cargo.lock
           git diff --exit-code -- app/src/main/rust/stores/Cargo.lock \
@@ -757,6 +758,7 @@ jobs:
         env:
           DROIDDECK_BUILD_LABEL: ${{ steps.build-label.outputs.label }}
           SGDB_API_KEY: ${{ secrets.SGDB_API_KEY }}
+          OLR_RELEASE_CERT_SHA256: ${{ vars.OLR_RELEASE_CERT_SHA256 }}
         run: |
           set -o pipefail
           mkdir -p app/build
@@ -776,90 +778,18 @@ jobs:
           retention-days: 14
           overwrite: true
 
-      - name: Sign with the testkey (v1 + v2 + v3)
-        run: |
-          set -euo pipefail
-          APK=$(find app/build/outputs/apk -name '*.apk' | head -1)
-          TOOLS=$(find "$ANDROID_HOME/build-tools" -maxdepth 1 -type d | sort -V | tail -1)
-          "$TOOLS/zipalign" -p -f 4 "$APK" "$APK.aligned"
-          "$TOOLS/apksigner" sign \
-            --ks keystore/testkey.p12 --ks-type PKCS12 --ks-pass pass:android \
-            --ks-key-alias testkey --key-pass pass:android \
-            --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true \
-            --out "$APK" "$APK.aligned"
-          rm -f "$APK.aligned" "$APK.idsig"
-
-      - name: Check the signature
-        run: |
-          set -euo pipefail
-          APK=$(find app/build/outputs/apk -name '*.apk' | head -1)
-          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
-          "$APKSIGNER" verify --min-sdk-version 21 --verbose --print-certs-pem "$APK" | tee /tmp/sig.txt
-          unzip -l "$APK" | grep -qE 'META-INF/.*\.(SF|RSA|DSA)$' \
-            || { echo "::error::apk carries no JAR signature files"; exit 1; }
-          for scheme in "v1 scheme (JAR signing): true" "v2 scheme (APK Signature Scheme v2): true" \
-                        "v3 scheme (APK Signature Scheme v3): true"; do
-            grep -qF "$scheme" /tmp/sig.txt || { echo "::error::apk is not signed with $scheme"; exit 1; }
-          done
-          grep -qi "CN=Android, OU=Android, O=Android" /tmp/sig.txt \
-            || { echo "::error::apk is not signed with the AOSP testkey"; exit 1; }
-
-      - name: Verify the OLR package and stage the artifact
-        run: |
-          set -euo pipefail
-          apk=app/build/outputs/apk/release/app-release.apk
-          aapt2=$(find "$ANDROID_HOME/build-tools" -name aapt2 | sort -V | tail -1)
-          badging=$("$aapt2" dump badging "$apk")
-          package=$(sed -n '/^package:/p' <<< "$badging")
-          echo "$package"
-          [[ "$package" == *"name='com.droiddeck.launcher.olr'"* &&
-             "$package" == *"versionCode='1'"* && "$package" == *"versionName='0.1.0'"* ]] ||
-            { echo "::error::Unexpected APK identity: $package"; exit 1; }
-
-          python3 - "$apk" <<'PYTHON'
-          import base64
-          import hashlib
-          import re
-          import sys
-          from pathlib import Path
-          from zipfile import ZipFile
-
-          signature = Path("/tmp/sig.txt").read_text()
-          certificates = re.findall(
-              r"-----BEGIN CERTIFICATE-----\s*(.*?)\s*-----END CERTIFICATE-----",
-              signature,
-              flags=re.DOTALL,
-          )
-          digests = {
-              hashlib.sha256(base64.b64decode("".join(cert.split()), validate=True)).hexdigest()
-              for cert in certificates
-          }
-          expected = "a40da80a59d170caa950cf15c18c454d47a39b26989d8b640ecd745ba71bf5dc"
-          if digests != {expected}:
-              sys.exit(f"Unexpected APK certificate SHA-256: {sorted(digests)}")
-          print(f"Verified APK certificate SHA-256: {expected}")
-
-          with ZipFile(sys.argv[1]) as apk:
-              entries = set(apk.namelist())
-          abis = {entry.split("/")[1] for entry in entries if entry.startswith("lib/") and entry.endswith(".so")}
-          if abis != {"arm64-v8a"} or "lib/arm64-v8a/libolr_reclaim.so" not in entries:
-              sys.exit(f"Unexpected native libraries: ABIs {sorted(abis)}, OLR module required")
-          print("Verified APK ABI: arm64-v8a")
-          PYTHON
-
-          mkdir -p olr-artifact
-          cp "$apk" olr-artifact/Onimusha-Lite-Runtime-v0.1.0.apk
-          cp /tmp/sig.txt olr-artifact/signature.txt
-          printf '%s\n' "$package" "native-code: 'arm64-v8a'" > olr-artifact/package.txt
-          (cd olr-artifact && sha256sum ./*.apk > SHA256SUMS)
-
+      - name: Record the public certificate pin in the signing input
+        env:
+          OLR_RELEASE_CERT_SHA256: ${{ vars.OLR_RELEASE_CERT_SHA256 }}
+        run: printf '%s\n' "${OLR_RELEASE_CERT_SHA256,,}" > app/build/outputs/apk/release/olr-cert.sha256
       - uses: actions/upload-artifact@v4
-        id: apk-upload
         with:
-          name: Onimusha-Lite-Runtime-v0.1.0
-          path: olr-artifact/
+          name: olr-unsigned-signing-input
+          path: |
+            app/build/outputs/apk/release/app-release-unsigned.apk
+            app/build/outputs/apk/release/olr-cert.sha256
           if-no-files-found: error
-          retention-days: 30
+          retention-days: 1
           compression-level: 0
 
       - uses: actions/upload-artifact@v4
@@ -881,8 +811,7 @@ jobs:
           BUILD_OUTCOME: ${{ steps.build.outcome }}
           UNIT_TEST_OUTCOME: ${{ steps.unit-tests.outcome }}
           TEST_DIAGNOSTICS_URL: ${{ steps.unit-test-diagnostics.outputs.artifact-url }}
-          APK_OUTCOME: ${{ steps.apk-upload.outcome }}
-          APK_URL: ${{ steps.apk-upload.outputs.artifact-url }}
+          APK_OUTCOME: skipped
         run: bash tools/release/report-build.sh
 
   store-tests:
@@ -1036,3 +965,65 @@ jobs:
           PYTHON_RESULT: ${{ needs.python-tests.result }}
           STORE_RESULT: ${{ needs.store-tests.result }}
         run: test "$BUILD_RESULT" = success && test "$PYTHON_RESULT" = success && test "$STORE_RESULT" = success
+
+
+  release-apk:
+    name: Scan and sign the OLR release APK
+    needs: [checks]
+    if: github.repository == 'harrisonlee09/Onimusha-Lite-Runtime' && github.ref == 'refs/heads/olr-v0.2.0' && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    environment: olr-release
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: tools/release
+      - name: Check release environment configuration
+        env:
+          OLR_RELEASE_CERT_SHA256: ${{ vars.OLR_RELEASE_CERT_SHA256 }}
+          OLR_KEYSTORE_BASE64: ${{ secrets.OLR_KEYSTORE_BASE64 }}
+          OLR_KEYSTORE_PASSWORD: ${{ secrets.OLR_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$OLR_RELEASE_CERT_SHA256" =~ ^[a-fA-F0-9]{64}$ || -z "$OLR_KEYSTORE_BASE64" || -z "$OLR_KEYSTORE_PASSWORD" ]]; then
+            echo "::error::Configure the OLR release certificate pin and the olr-release environment Secrets before signing."
+            exit 1
+          fi
+      - uses: actions/download-artifact@v4
+        with:
+          name: olr-unsigned-signing-input
+          path: signing-input
+      - name: Install antivirus and fetch the signed signature database
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clamav clamav-freshclam
+          mkdir -p "$RUNNER_TEMP/olr-clamdb" olr-artifact
+          freshclam --datadir="$RUNNER_TEMP/olr-clamdb" --stdout
+      - name: Scan the unsigned APK
+        run: |
+          set -euo pipefail
+          clamscan --database="$RUNNER_TEMP/olr-clamdb" --infected --alert-exceeds-max=yes \
+            --max-filesize=512M --max-scansize=1024M signing-input/app-release-unsigned.apk | tee olr-artifact/antivirus.txt
+      - name: Sign and verify the release APK
+        env:
+          OLR_KEYSTORE_BASE64: ${{ secrets.OLR_KEYSTORE_BASE64 }}
+          OLR_KEYSTORE_PASSWORD: ${{ secrets.OLR_KEYSTORE_PASSWORD }}
+          OLR_RELEASE_CERT_SHA256: ${{ vars.OLR_RELEASE_CERT_SHA256 }}
+        run: |
+          set -euo pipefail
+          if [[ $(cat signing-input/olr-cert.sha256) != "${OLR_RELEASE_CERT_SHA256,,}" ]]; then
+            echo "::error::The build used a different certificate pin. Start a new run after configuring the pin."
+            exit 1
+          fi
+          bash tools/release/sign-olr.sh signing-input/app-release-unsigned.apk olr-artifact
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Onimusha-Lite-Runtime-v0.2.0
+          path: olr-artifact/
+          if-no-files-found: error
+          retention-days: 30
+          compression-level: 0

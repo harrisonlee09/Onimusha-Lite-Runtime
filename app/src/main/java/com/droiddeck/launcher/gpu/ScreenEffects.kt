@@ -30,11 +30,13 @@ data class ScreenEffects(
         effectiveCas > 0 || hdr || deband || aaMode != AA_OFF || toon || crt || ntsc
 
     fun push(upscaler: Int) {
-        WaylandCompositor.nativeSetCas(cas, casLevel)
-        WaylandCompositor.nativeSetHdr(hdr && !SessionState.hdrDisplay)
-        WaylandCompositor.nativeSetDeband(deband, debandStrength)
-        WaylandCompositor.nativeSetScreenEffects(brightness.toFloat(), contrast.toFloat(), gamma, saturation.toFloat(), aaMode, toon, crt, ntsc)
-        WaylandCompositor.nativeSetLookName(ScreenEffectLooks.match(this, upscaler)?.name)
+        val effects = if (SessionState.olrReduceGraphics) OFF else this
+        WaylandCompositor.nativeSetCas(effects.cas, effects.casLevel)
+        WaylandCompositor.nativeSetHdr(effects.hdr && !SessionState.hdrDisplay)
+        WaylandCompositor.nativeSetDeband(effects.deband, effects.debandStrength)
+        WaylandCompositor.nativeSetScreenEffects(effects.brightness.toFloat(), effects.contrast.toFloat(),
+            effects.gamma, effects.saturation.toFloat(), effects.aaMode, effects.toon, effects.crt, effects.ntsc)
+        WaylandCompositor.nativeSetLookName(ScreenEffectLooks.match(effects, upscaler)?.name)
     }
 
     fun encode(): JSONObject = JSONObject()

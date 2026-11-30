@@ -113,6 +113,7 @@ object SessionState {
         }
     }
 
+    @Volatile internal var olrReduceGraphics = false
     @JvmStatic var hdr = false
 
     @JvmStatic var hdrCapable = false

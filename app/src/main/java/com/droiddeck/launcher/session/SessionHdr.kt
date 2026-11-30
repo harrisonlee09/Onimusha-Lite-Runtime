@@ -17,6 +17,7 @@ object SessionHdr {
 
     fun set(context: Context, mode: String, on: Boolean) {
         SessionPrefs.setHdr(context, mode, on)
+        if (on && SessionState.olrReduceGraphics) return
         if (!SessionState.running || !SessionState.hdrCapable || !CompositorHost.isStarted) return
         if (SessionPrefs.prefMode(SessionState.mode) != mode) return
         SessionState.hdr = on

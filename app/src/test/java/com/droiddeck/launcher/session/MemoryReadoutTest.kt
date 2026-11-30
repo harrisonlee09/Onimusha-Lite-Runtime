@@ -85,6 +85,14 @@ class MemoryReadoutTest {
         assertTrue(OlrMemoryPolicy.shouldTrim(device.copy(availableKb = 895 * 1024), null, 5000, null))
     }
 
+    @Test fun swapLossRequiresBothLowHeadroomAndPsi() {
+        val current = MemoryReadout.Device(11_379_920, 1700 * 1024, 8L * 1024 * 1024, 512 * 1024)
+        val previous = current.copy(swapFreeKb = 640 * 1024)
+        assertTrue(OlrMemoryPolicy.pressureRising(current, previous, 7.0))
+        assertFalse(OlrMemoryPolicy.pressureRising(current, previous, 4.0))
+        assertFalse(OlrMemoryPolicy.pressureRising(current.copy(availableKb = 2L * 1024 * 1024), previous, 7.0))
+    }
+
     @Test fun theLogLineSaysEveryPartInMegabytes() {
         val device = MemoryReadout.Device(totalKb = 11_379_920, availableKb = 1_048_576, swapTotalKb = 16_777_212, swapFreeKb = 8_388_606)
         val split = MemoryReadout.Split(gameKb = 2_097_152, droiddeckKb = 524_288, gpuKb = 3_145_728)

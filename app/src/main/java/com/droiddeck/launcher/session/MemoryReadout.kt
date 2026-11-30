@@ -112,6 +112,7 @@ internal object MemoryReadout {
     fun split(
         root: Int = android.os.Process.myPid(),
         breakdown: MutableMap<ProcessGroup, ProcessMemory>? = null,
+        rollupBudgetNanos: Long = Long.MAX_VALUE,
     ): Split {
         val parents = HashMap<Int, Int>()
         File("/proc").listFiles()?.forEach { entry ->
@@ -123,6 +124,7 @@ internal object MemoryReadout {
         var droiddeck = 0L
         val queue = ArrayDeque<Int>().apply { add(root) }
         val seen = HashSet<Int>()
+        val scanStarted = System.nanoTime()
         while (queue.isNotEmpty()) {
             val pid = queue.removeFirst()
             if (!seen.add(pid)) continue
@@ -135,7 +137,10 @@ internal object MemoryReadout {
                     val name = status.lineSequence().firstOrNull { it.startsWith("Name:") }
                         ?.substringAfter(':')?.trim().orEmpty()
                     val memory = breakdown.getOrPut(group(name, pid == root, windows)) { ProcessMemory() }
-                    val rollup = runCatching { File("/proc/$pid/smaps_rollup").readText() }.getOrDefault("")
+                    val withinBudget = System.nanoTime() - scanStarted < rollupBudgetNanos
+                    val rollup = if (withinBudget) {
+                        runCatching { File("/proc/$pid/smaps_rollup").readText() }.getOrDefault("")
+                    } else ""
                     memory.add(status, rollup)
                 }
             }
@@ -181,7 +186,8 @@ object MemoryLog {
             val metrics = MemoryReadout.ProcessMetric.entries
             var policyPrevious: MemoryReadout.Device? = null
             var previousGpu: Long? = null
-            var nextDetail = start
+            var lastDetail = start - DETAIL_MS
+            var lastScanMs = 0L
             val header = listOf("phase", "elapsed_ms", "system_total_kib", "available_kib", "available_delta_kib",
                 "system_swap_used_kib", "system_swap_delta_kib", "system_cached_kib", "system_sreclaimable_kib",
                 "system_shmem_kib", "kgsl_device_kib", "kgsl_device_delta_kib", "psi_some_avg10", "psi_full_avg10") +
@@ -198,20 +204,26 @@ object MemoryLog {
                 runCatching {
                     val device = MemoryReadout.device() ?: return@runCatching
                     val now = android.os.SystemClock.elapsedRealtime()
-                    if (policy.enabled && !SessionState.suspended && !SessionState.suspending &&
+                    val pressure = MemoryReadout.pressure()
+                    val psiSome = MemoryReadout.pressureAverage(pressure, "some")
+                    val fast = policy.fastMonitor && OlrMemoryPolicy.pressureRising(device, policyPrevious, psiSome)
+                    if ((policy.enabled || policy.fastMonitor) && !SessionState.suspended && !SessionState.suspending &&
                         !SessionState.stopRequested && !Thread.currentThread().isInterrupted) {
-                        policy.sample(device, policyPrevious, now)
+                        if (policy.enabled) policy.sample(device, policyPrevious, now, psiSome)
                         policyPrevious = device
                     } else {
                         policyPrevious = null
                     }
-                    if (now < nextDetail) return@runCatching
-                    nextDetail = now + DETAIL_MS
+                    val detailInterval = if (fast && lastScanMs < 150) PERIOD_MS else DETAIL_MS
+                    if (now - lastDetail < detailInterval) return@runCatching
+                    lastDetail = now
                     val breakdown = mutableMapOf<MemoryReadout.ProcessGroup, MemoryReadout.ProcessMemory>()
-                    val split = MemoryReadout.split(breakdown = breakdown)
+                    val scanStart = android.os.SystemClock.elapsedRealtime()
+                    val split = MemoryReadout.split(breakdown = breakdown,
+                        rollupBudgetNanos = if (fast) 100_000_000L else Long.MAX_VALUE)
+                    lastScanMs = android.os.SystemClock.elapsedRealtime() - scanStart
                     android.util.Log.i(TAG, line(device, split))
                     val prior = previous
-                    val pressure = MemoryReadout.pressure()
                     val values = listOf(
                         if (prior == null) "session_start" else SessionState.phase.name.lowercase(Locale.ROOT),
                         now - start,
@@ -237,7 +249,7 @@ object MemoryLog {
                     previous = device
                     previousGpu = split.gpuKb
                 }
-                try { Thread.sleep(if (policy.enabled) PERIOD_MS else DETAIL_MS) } catch (e: InterruptedException) { break }
+                try { Thread.sleep(if (policy.enabled || policy.fastMonitor) PERIOD_MS else DETAIL_MS) } catch (e: InterruptedException) { break }
             }
         }, "memory-log").apply { isDaemon = true; start() }
     }

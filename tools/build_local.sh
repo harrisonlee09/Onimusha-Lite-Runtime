@@ -542,10 +542,12 @@ python3 tools/powervr/fetch.py
 bash tools/packs/build.sh app/build/packs
 python3 tools/release/runtime_inputs.py record
 ./gradlew "${gradle_task}" --console=plain -PndkVersion="${ndk_version}" ${gradle_rust_arg}
-python3 tools/release/check_session_assets.py "app/build/outputs/apk/${build_variant}/app-${build_variant}.apk"
-python3 tools/release/runtime_inputs.py apk "app/build/outputs/apk/${build_variant}/app-${build_variant}.apk"
+apk_name=app-debug.apk
+[[ "$build_variant" != release ]] || apk_name=app-release-unsigned.apk
+python3 tools/release/check_session_assets.py "app/build/outputs/apk/${build_variant}/$apk_name"
+python3 tools/release/runtime_inputs.py apk "app/build/outputs/apk/${build_variant}/$apk_name"
 
-apk="${repo_root}/app/build/outputs/apk/${build_variant}/app-${build_variant}.apk"
+apk="${repo_root}/app/build/outputs/apk/${build_variant}/$apk_name"
 audio_check="${staging_dir}/audio-check"
 mkdir -p "${audio_check}"
 unzip -p "${apk}" assets/pulseaudio.tzst | zstd -dc | tar -xf - -C "${audio_check}"

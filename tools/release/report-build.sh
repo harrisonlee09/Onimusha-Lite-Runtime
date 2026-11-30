@@ -11,7 +11,7 @@ MARK="<!-- droiddeck-pr-build -->"
     success:success:success)
       echo "###  Build passed"
       echo
-      echo "Download [Onimusha-Lite-Runtime-v0.1.0](${APK_URL:-$RUN_URL}). The APK is signed with the public test key."
+      echo "See [the build](${APK_URL:-$RUN_URL}) for the OLR release status."
       ;;
     success:success:*)
       echo "###  APK publication incomplete"

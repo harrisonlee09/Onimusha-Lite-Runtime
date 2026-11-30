@@ -125,9 +125,8 @@ class CiChecksTest(unittest.TestCase):
                     capture_output=True)
                 self.assertEqual(result.returncode == 0, build == python == store == 'success')
         self.assertTrue({'sign', 'packs', 'announce'}.isdisjoint(jobs))
-        steps = jobs['build']['steps']
-        ids = [step.get('id') for step in steps]
-        apk_upload = steps[ids.index('apk-upload')]
-        self.assertLess(ids.index('unit-tests'), ids.index('apk-upload'))
-        self.assertEqual(apk_upload['with']['name'], 'Onimusha-Lite-Runtime-v0.1.0')
-
+        release = jobs['release-apk']
+        self.assertEqual(release['needs'], ['checks'])
+        self.assertEqual(release['environment'], 'olr-release')
+        self.assertIn("github.event_name != 'pull_request'", release['if'])
+        self.assertEqual(release['steps'][-1]['with']['name'], 'Onimusha-Lite-Runtime-v0.2.0')

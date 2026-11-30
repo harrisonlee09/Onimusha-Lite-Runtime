@@ -410,6 +410,7 @@ class SessionService : Service() {
             ?.trim()
             ?.takeIf(GameLaunchLink::validId)
             ?: steamUrlGameId
+        SessionState.olrReduceGraphics = SessionPrefs.olrGraphicsReduced(this, SessionState.mode)
         SessionState.gameId = resolvedGameId
         SessionState.fpsLimit = SessionPrefs.savedFpsLimit(this, SessionPrefs.fpsLimitKey(SessionState.mode, resolvedGameId))
         SessionPrefs.setActiveScreenEffectsProfile(
@@ -587,6 +588,10 @@ class SessionService : Service() {
         com.droiddeck.launcher.stores.gog.GogComet.begin()
         com.droiddeck.launcher.stores.StoreLaunchRequests.start(this)
 
+        val olrOptions = if (SessionState.mode == MODE_STEAM) SessionPrefs.olrExtras(this) else 0
+        if ((olrOptions and SessionPrefs.OLR_PRELAUNCH) != 0 && SessionState.gameId != null) {
+            OlrMemoryPolicy.trimLauncherImages(this, "cold launch")
+        }
         val sessionDir = openSessionFolder()
         try {
             SessionEvents.step("game-environment") {
@@ -632,6 +637,8 @@ class SessionService : Service() {
         if (SessionState.mode == MODE_STEAM && SessionPrefs.olrSteamSoftware(this)) {
             guest.add("DD_OLR_STEAM_SOFTWARE=1")
         }
+        val trimBackground = (olrOptions and SessionPrefs.OLR_BACKGROUND) != 0
+        if (trimBackground) guest.add("DD_OLR_SKIP_DECKY=1")
         if (steamHere) guest.add("DD_EPIC_APP_ID=" + com.droiddeck.launcher.stores.epic.EpicClient.shortcutAppId)
         val fastPathAt = guest.size
 
@@ -687,7 +694,7 @@ class SessionService : Service() {
         }
         val noSteamGame = noSteamGame()
         if (noSteamGame) guest.add("DD_PIN_CORES=0")
-        if ((steamHere || SessionState.program == NoSteamLaunch.EPIC) && com.droiddeck.launcher.stores.epic.EpicClient.read(this).installed) {
+        if ((!trimBackground && steamHere || SessionState.program == NoSteamLaunch.EPIC) && com.droiddeck.launcher.stores.epic.EpicClient.read(this).installed) {
             runCatching { SessionEvents.step("epic-library") { com.droiddeck.launcher.stores.epic.EpicClientLibrary.sync(this) } }
                 .onFailure { Log.w(TAG, "Epic library sync failed", it) }
             runCatching { SessionEvents.step("epic-install-dir") { com.droiddeck.launcher.stores.epic.EpicClient.prepareInstallDir(this) } }
@@ -1693,6 +1700,9 @@ class SessionService : Service() {
         val directory = LinuxRuntime.sessionRoot(this)
         val staged = File(directory, STEAM_GAME_REQUEST + ".tmp")
         val request = File(directory, STEAM_GAME_REQUEST)
+        if ((SessionPrefs.olrExtras(this) and SessionPrefs.OLR_PRELAUNCH) != 0) {
+            OlrMemoryPolicy.trimLauncherImages(this, "Steam launch")
+        }
         val availableBeforeLaunch = MemoryReadout.availableMb()
         val written = runCatching {
             directory.mkdirs()
@@ -2323,6 +2333,7 @@ class SessionService : Service() {
             if (relaunch) SessionState.confirmRelaunchStop()
             SessionEvents.record("guest.exited", mapOf("status" to status))
             SessionEvents.transition(SessionPhase.STOPPING, "session.stopping", mapOf("status" to status))
+            SessionState.olrReduceGraphics = false
             SessionState.running = false
             val ended = SessionPaths.take()
             if (ended != null) SessionArtifacts.collectionStarted(ended)

@@ -740,6 +740,24 @@ private fun MemoryGroup(s: FrontEndState, a: FrontEndActions, host: MenuHost, on
             ),
             s.memoryHud, onPick = a.onMemoryHud,
         )
+        ChoiceRow(host, "olr-runtime-profile", stringResource(R.string.olr_runtime_profile),
+            stringResource(R.string.olr_runtime_profile_hint),
+            listOf("standard" to "Standard", "lite" to "Lite", "ultra" to "Ultra Lite"),
+            s.olrProfile, onPick = a.onOlrProfile)
+        for ((flag, title) in listOf(
+            com.droiddeck.launcher.session.SessionPrefs.OLR_PRELAUNCH to R.string.olr_prelaunch,
+            com.droiddeck.launcher.session.SessionPrefs.OLR_BACKGROUND to R.string.olr_background,
+            com.droiddeck.launcher.session.SessionPrefs.OLR_FAST_MONITOR to R.string.olr_fast_monitor,
+            com.droiddeck.launcher.session.SessionPrefs.OLR_GRAPHICS to R.string.olr_graphics,
+        )) {
+            val checked = (s.olrExtras and flag) != 0
+            ToggleRow(host, "olr-option-$flag", stringResource(title), null, checked) { on ->
+                a.onOlrExtras(if (on) s.olrExtras or flag else s.olrExtras and flag.inv())
+            }
+        }
+        ChoiceRow(host, "olr-file-budget", stringResource(R.string.olr_file_budget), null,
+            com.droiddeck.launcher.session.SessionPrefs.OLR_BUDGETS.map { it to "$it MiB" },
+            s.olrBudget, enabled = s.olrFileCacheAdvice, onPick = a.onOlrBudget)
         ToggleRow(host, "olr-steam-software", stringResource(R.string.olr_steam_software),
             stringResource(R.string.olr_steam_software_hint), s.olrSteamSoftware, onChange = a.onOlrSteamSoftware)
         ToggleRow(host, "olr-aggressive-memory", stringResource(R.string.olr_aggressive_memory),

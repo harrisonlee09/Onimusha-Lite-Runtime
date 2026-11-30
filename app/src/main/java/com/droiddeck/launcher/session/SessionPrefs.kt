@@ -1308,6 +1308,39 @@ object SessionPrefs {
     const val MEMORY_HUD_SIMPLE = "simple"
     const val MEMORY_HUD_ADVANCED = "advanced"
 
+    fun olrProfile(context: Context) = prefs(context).getString("olrProfile", "standard") ?: "standard"
+    fun olrExtras(context: Context) = prefs(context).getInt("olrExtras", 0)
+    fun olrGraphicsReduced(context: Context, mode: String) =
+        mode == SessionService.MODE_STEAM && (olrExtras(context) and OLR_GRAPHICS) != 0
+
+    fun olrBudget(context: Context) = prefs(context).getInt("olrBudget", 64).takeIf { it in OLR_BUDGETS } ?: 64
+
+    const val OLR_PRELAUNCH = 1
+    const val OLR_BACKGROUND = 2
+    const val OLR_FAST_MONITOR = 4
+    const val OLR_GRAPHICS = 8
+    val OLR_BUDGETS = listOf(64, 128, 256, 512)
+
+    fun setOlrExtras(context: Context, flags: Int) = prefs(context).edit().putInt("olrExtras", flags).apply()
+
+    fun setOlrBudget(context: Context, mib: Int) {
+        require(mib in OLR_BUDGETS)
+        prefs(context).edit().putInt("olrBudget", mib).apply()
+    }
+
+    fun setOlrProfile(context: Context, profile: String) {
+        require(profile in listOf("standard", "lite", "ultra"))
+        val lite = profile != "standard"
+        val ultra = profile == "ultra"
+        val extras = if (lite) OLR_PRELAUNCH or OLR_BACKGROUND else 0
+        prefs(context).edit().putString("olrProfile", profile)
+            .putInt("olrExtras", extras or if (ultra) OLR_FAST_MONITOR else 0)
+            .putBoolean("olrSteamSoftware", lite)
+            .putBoolean("olrAggressiveMemory", ultra)
+            .putBoolean("olrFileCacheAdvice", ultra)
+            .apply()
+    }
+
     fun olrSteamSoftware(context: Context) = prefs(context).getBoolean("olrSteamSoftware", false)
     fun olrAggressiveMemory(context: Context) = prefs(context).getBoolean("olrAggressiveMemory", false)
     fun olrFileCacheAdvice(context: Context) = prefs(context).getBoolean("olrFileCacheAdvice", false)

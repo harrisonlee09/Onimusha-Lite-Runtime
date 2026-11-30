@@ -1582,7 +1582,10 @@ class SessionActivity : ComponentActivity(), SurfaceHolder.Callback, com.droidde
                     val activeUpscaler = SessionPrefs.screenEffectsUpscaler(this@SessionActivity, activeProfileId)
                     effects = activeEffects
                     upscaler = activeUpscaler
-                    activeEffects.push(activeUpscaler)
+                    if (!SessionState.running) {
+            SessionState.olrReduceGraphics = SessionPrefs.olrGraphicsReduced(this, hdrPrefMode())
+        }
+        activeEffects.push(activeUpscaler)
                 } else {
                     val profileId = screenEffectsProfileIdForTarget(target)
                     SessionPrefs.setScreenEffectsUpscaler(this@SessionActivity, profileId, m)
@@ -2918,7 +2921,7 @@ class SessionActivity : ComponentActivity(), SurfaceHolder.Callback, com.droidde
             Log.i(TAG, "hdr: " + (if (tonemap) "tone-mapped (${probe.reason})" else if (capable) "available" else "unavailable") + " · display ${probe.formats.ifEmpty { "SDR" }}")
         }
         if (!SessionState.running) {
-            val on = SessionState.hdrCapable && SessionPrefs.hdr(this, mode)
+            val on = !SessionState.olrReduceGraphics && SessionState.hdrCapable && SessionPrefs.hdr(this, mode)
             SessionState.hdr = on
             WaylandCompositor.nativeSetHdrOutput(on)
             WaylandCompositor.nativeSetZeroCopy(on || SessionPrefs.zeroCopy(this, mode))
@@ -3279,7 +3282,7 @@ class SessionActivity : ComponentActivity(), SurfaceHolder.Callback, com.droidde
         val hz = refreshHz()
         val pip = pipUi && mirrorRefreshLimit() <= 0
         Thread({
-            val mode = if (pip) FrameGen.Mode.OFF else frameGenModeForActiveGame(request)
+            val mode = if (pip || SessionState.olrReduceGraphics) FrameGen.Mode.OFF else frameGenModeForActiveGame(request)
             val needsApply = synchronized(frameGenGlobalLock) {
                 if (frameGenActivityGeneration != frameGenGlobalGeneration.get()) return@Thread
                 if (request != frameGenRequests.get()) return@Thread

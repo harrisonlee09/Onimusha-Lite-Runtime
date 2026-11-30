@@ -9,4 +9,11 @@
     <string name="olr_file_cache_advice" translatable="false">Experimental image file cache advice</string>
     <string name="olr_file_cache_advice_hint" translatable="false">Advise the kernel about launcher image files under memory pressure. Image files stay on disk.</string>
     <string name="olr_memory_hud_processes" translatable="false">Wine %1$s · launcher tree %2$s GB (RSS anon/shmem)</string>
+    <string name="olr_runtime_profile" translatable="false">Steam runtime profile</string>
+    <string name="olr_runtime_profile_hint" translatable="false">Loads a preset. Individual controls can then be adjusted for the next Steam session.</string>
+    <string name="olr_prelaunch" translatable="false">Release image memory before Steam game launch</string>
+    <string name="olr_background" translatable="false">Skip Decky and startup Epic library sync</string>
+    <string name="olr_fast_monitor" translatable="false">Sample memory faster under pressure</string>
+    <string name="olr_graphics" translatable="false">Disable HDR, frame generation and screen effects in Steam sessions</string>
+    <string name="olr_file_budget" translatable="false">Image file advice limit per session</string>
 </resources>

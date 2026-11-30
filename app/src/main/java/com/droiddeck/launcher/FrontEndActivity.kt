@@ -699,6 +699,19 @@ class FrontEndActivity : ComponentActivity(), com.droiddeck.launcher.ui.AgentPet
     private var bridgeFellBackMemory by mutableStateOf(false)
     private var clearCachedApps by mutableStateOf(false)
     private var adbPaired by mutableStateOf(false)
+    private var olrProfile by mutableStateOf("standard")
+    private var olrExtras by mutableStateOf(0)
+    private var olrBudget by mutableStateOf(64)
+
+    private fun readOlrSettings() {
+        olrProfile = SessionPrefs.olrProfile(this)
+        olrExtras = SessionPrefs.olrExtras(this)
+        olrBudget = SessionPrefs.olrBudget(this)
+        olrSteamSoftware = SessionPrefs.olrSteamSoftware(this)
+        olrAggressiveMemory = SessionPrefs.olrAggressiveMemory(this)
+        olrFileCacheAdvice = SessionPrefs.olrFileCacheAdvice(this)
+    }
+
     private var olrSteamSoftware by mutableStateOf(false)
     private var olrAggressiveMemory by mutableStateOf(false)
     private var olrFileCacheAdvice by mutableStateOf(false)
@@ -1425,6 +1438,7 @@ class FrontEndActivity : ComponentActivity(), com.droiddeck.launcher.ui.AgentPet
                         vacDiagnostics = vacDiagnostics, agentCommands = agentCommands,
                         graphicsLogs = graphicsLogs, steamGpuDrawing = steamGpuDrawing, bridgeFellBack = bridgeFellBack, bridgeFellBackMemory = bridgeFellBackMemory,
                         buildWatermark = buildWatermark,
+                        olrProfile = olrProfile, olrExtras = olrExtras, olrBudget = olrBudget,
                         olrSteamSoftware = olrSteamSoftware, olrAggressiveMemory = olrAggressiveMemory,
                         olrFileCacheAdvice = olrFileCacheAdvice,
                         clearCachedApps = clearCachedApps, adbPaired = adbPaired, memoryHud = memoryHud, backgroundAppLimit = backgroundAppLimit,
@@ -1698,6 +1712,9 @@ class FrontEndActivity : ComponentActivity(), com.droiddeck.launcher.ui.AgentPet
                             agentCommands = com.droiddeck.launcher.agent.AgentAccess.commandsEnabled(this)
                         },
                         onClearCachedApps = { on -> SessionPrefs.setClearCachedApps(this, on); clearCachedApps = on },
+                        onOlrProfile = { SessionPrefs.setOlrProfile(this, it); readOlrSettings() },
+                        onOlrExtras = { SessionPrefs.setOlrExtras(this, it); olrExtras = it },
+                        onOlrBudget = { SessionPrefs.setOlrBudget(this, it); olrBudget = it },
                         onOlrSteamSoftware = { SessionPrefs.setOlrSteamSoftware(this, it); olrSteamSoftware = it },
                         onOlrAggressiveMemory = { SessionPrefs.setOlrAggressiveMemory(this, it); olrAggressiveMemory = it },
                         onOlrFileCacheAdvice = { SessionPrefs.setOlrFileCacheAdvice(this, it); olrFileCacheAdvice = it },
@@ -3347,9 +3364,7 @@ class FrontEndActivity : ComponentActivity(), com.droiddeck.launcher.ui.AgentPet
         bridgeFellBackMemory = SessionPrefs.bridgeFellBackForMemory(this)
         clearCachedApps = SessionPrefs.clearCachedApps(this)
         adbPaired = WirelessAdbFix.hasSavedPairing(this)
-        olrSteamSoftware = SessionPrefs.olrSteamSoftware(this)
-        olrAggressiveMemory = SessionPrefs.olrAggressiveMemory(this)
-        olrFileCacheAdvice = SessionPrefs.olrFileCacheAdvice(this)
+        readOlrSettings()
         memoryHud = SessionPrefs.memoryHud(this)
         backgroundAppLimit = SessionPrefs.backgroundAppLimit(this)
         runningLabel = if (SessionState.running) when (SessionState.mode) {
