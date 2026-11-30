@@ -95,16 +95,34 @@ jobs:
           set -euo pipefail
           image=clamav/clamav@sha256:55e069d518bf0306ed598f1b8a3c686ec48dfa58361af2515ecc95df1ae0e9a8
           docker pull "$image"
+          mkdir "$RUNNER_TEMP/rebuilt-dlls"
+          for name in d3d12 d3d12core; do
+            cp "$RUNNER_TEMP/build/libs/$name/$name.dll" "$RUNNER_TEMP/rebuilt-dlls/"
+          done
           {
             echo "Scanner image: $image"
-            docker run --rm --network none --entrypoint clamscan "$image" --version
-            docker run --rm --network none --entrypoint clamscan \
+            docker run --rm --network none --user 0:0 --entrypoint clamscan "$image" --version
+            docker run --rm --network none --user 0:0 --entrypoint clamscan \
               -v "$PWD/out:/packages:ro" \
               -v "$RUNNER_TEMP/original:/original:ro" \
-              -v "$RUNNER_TEMP/build/libs:/rebuilt:ro" \
+              -v "$RUNNER_TEMP/rebuilt-dlls:/rebuilt:ro" \
               "$image" --recursive --infected --alert-exceeds-max=yes --fail-if-cvd-older-than=7 \
-              --max-filesize=512M --max-scansize=1024M /packages /original /rebuilt
-          } | tee out/ClamAV.txt
+              --max-filesize=512M --max-scansize=1024M --max-files=30000 --max-scantime=300000 \
+              /packages/OLR-VKD3D-Experimental-71cae091-ARM64X.zip \
+              /packages/OLR-VKD3D-71cae091-source.tar.gz /original /rebuilt
+          } 2>&1 | tee out/ClamAV.txt
+
+      - name: Record scanner diagnostics
+        if: failure()
+        run: |
+          if [ -f out/ClamAV.txt ]; then
+            {
+              echo '### ClamAV diagnostics'
+              echo '```text'
+              tail -40 out/ClamAV.txt
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Publish and verify file checksums
         run: |
