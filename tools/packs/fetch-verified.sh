@@ -19,15 +19,28 @@ if [ -f "$kept" ] && verify "$kept"; then
 else
     part=$(mktemp "$cache/$expected.part.XXXXXX")
     trap 'rm -f "$part"' EXIT
-    if curl -fsSL --retry 4 --retry-all-errors --connect-timeout 15 --max-time 180 --retry-max-time 240 \
-        -o "$part" "$url"; then
-        :
-    else
-        status=$?
+    urls=("$url")
+    case "$url" in
+        https://repo.maven.apache.org/maven2/*)
+            urls+=("https://repo1.maven.org/maven2/${url#https://repo.maven.apache.org/maven2/}")
+            ;;
+    esac
+    status=1
+    for candidate in "${urls[@]}"; do
+        if curl -fsSL --retry 4 --retry-all-errors --connect-timeout 15 --max-time 180 --retry-max-time 240 \
+            -o "$part" "$candidate"; then
+            verify "$part" || { echo "Checksum mismatch for $candidate" >&2; exit 1; }
+            status=0
+            break
+        else
+            status=$?
+            printf 'Cannot fetch checksum-pinned pack input %s (curl exit %s)\n' "$candidate" "$status" >&2
+        fi
+    done
+    if (( status != 0 )); then
         printf '::error::Cannot fetch checksum-pinned pack input %s (curl exit %s)\n' "$url" "$status" >&2
         exit "$status"
     fi
-    verify "$part" || { echo "Checksum mismatch for $url" >&2; exit 1; }
     if [ -d "$kept" ]; then
         rm -rf -- "$kept"
     fi
