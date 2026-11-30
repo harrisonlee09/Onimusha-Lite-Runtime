@@ -15,6 +15,7 @@ internal object MemoryReadout {
     data class Device(
         val totalKb: Long, val availableKb: Long, val swapTotalKb: Long, val swapFreeKb: Long,
         val fileCachedKb: Long? = null, val reclaimableSlabKb: Long? = null, val sharedKb: Long? = null,
+        val freeKb: Long? = null, val activeFileKb: Long? = null, val inactiveFileKb: Long? = null,
     ) {
         val usedKb get() = (totalKb - availableKb).coerceAtLeast(0)
         val swapUsedKb get() = (swapTotalKb - swapFreeKb).coerceAtLeast(0)
@@ -64,7 +65,7 @@ internal object MemoryReadout {
         fun sum(metric: ProcessMetric): Long? = sums[metric.ordinal].takeIf { count(metric) > 0 }
     }
 
-    private val KB_FIELD = Regex("""^([A-Za-z_]+):[ \t]+([0-9]+)[ \t]+kB[ \t]*$""")
+    private val KB_FIELD = Regex("""^([A-Za-z_()]+):[ \t]+([0-9]+)[ \t]+kB[ \t]*$""")
 
     private fun kbFields(text: String): Map<String, Long> = text.lineSequence().mapNotNull { line ->
         val match = KB_FIELD.matchEntire(line) ?: return@mapNotNull null
@@ -77,6 +78,7 @@ internal object MemoryReadout {
             fields["MemTotal"] ?: return null, fields["MemAvailable"] ?: return null,
             fields["SwapTotal"] ?: 0, fields["SwapFree"] ?: 0,
             fields["Cached"], fields["SReclaimable"], fields["Shmem"],
+            fields["MemFree"], fields["Active(file)"], fields["Inactive(file)"],
         )
     }
 
@@ -100,9 +102,15 @@ internal object MemoryReadout {
     fun gb(kb: Long): String = String.format(Locale.US, "%.1f", kb / (1024.0 * 1024.0))
 
     internal fun pressureAverage(text: String, scope: String): Double? =
+        pressureField(text, scope, "avg10")?.toDoubleOrNull()
+
+    internal fun pressureTotal(text: String, scope: String): Long? =
+        pressureField(text, scope, "total")?.toLongOrNull()
+
+    private fun pressureField(text: String, scope: String, field: String): String? =
         text.lineSequence().firstOrNull { it.startsWith("$scope ") }
-            ?.split(' ')?.firstOrNull { it.startsWith("avg10=") }
-            ?.substringAfter('=')?.toDoubleOrNull()
+            ?.split(' ')?.firstOrNull { it.startsWith("$field=") }
+            ?.substringAfter('=')
 
     internal fun pressure(): String = runCatching { File("/proc/pressure/memory").readText() }.getOrDefault("")
 
@@ -180,6 +188,7 @@ object MemoryLog {
         if (thread != null) return
         val output = File(directory, "olr-memory-v2.tsv")
         val timeline = File(directory, "olr-memory-timeline.tsv")
+        val kernelSnapshot = File(directory, "olr-kernel-memory.txt")
         val markerFile = File(directory, "olr-marker.txt")
         val policy = OlrMemoryPolicy(context, SessionState.mode == SessionService.MODE_STEAM)
         thread = Thread({
@@ -192,10 +201,12 @@ object MemoryLog {
             var lastDetail = start - DETAIL_MS
             var lastScanMs = 0L
             var lastTimelineGpu: Long? = null
+            var pressureSnapshotTaken = false
             var marker = ""
             val allowedMarkers = setOf("shader_compile", "capcom_logo", "save_notice", "pre_menu", "menu_first_frame", "menu_10s")
             if (policy.timeline && !timeline.exists()) runCatching {
-                timeline.writeText("elapsed_ms\twall_ms\tsession_phase\tmarker\tavailable_kib\tswap_free_kib\tkgsl_device_kib\tpsi_some\tpsi_full\tjava_heap_bytes\tnative_heap_bytes\tcoil_bytes\tpressure\n")
+                kernelSnapshot.writeText(OlrKernelMemory.snapshot("session_start"))
+                timeline.writeText("elapsed_ms\twall_ms\tsession_phase\tmarker\tavailable_kib\tswap_free_kib\tkgsl_device_kib\tpsi_some\tpsi_full\tjava_heap_bytes\tnative_heap_bytes\tcoil_bytes\tpressure\tmem_free_kib\tactive_file_kib\tinactive_file_kib\tcached_kib\tpsi_some_total_us\tpsi_full_total_us\tallocstall_total\tpgscan_direct_pages\tpgscan_kswapd_pages\tpgsteal_direct_pages\tpgsteal_kswapd_pages\tworkingset_refault_file_pages\tkgsl_delta_kib\n")
             }
             val header = listOf("phase", "elapsed_ms", "system_total_kib", "available_kib", "available_delta_kib",
                 "system_swap_used_kib", "system_swap_delta_kib", "system_cached_kib", "system_sreclaimable_kib",
@@ -210,6 +221,7 @@ object MemoryLog {
                 if (!output.exists()) output.writeText(header.joinToString("\t", postfix = "\n"))
             }
             while (!Thread.currentThread().isInterrupted) {
+                val iterationStart = android.os.SystemClock.elapsedRealtime()
                 runCatching {
                     val device = MemoryReadout.device() ?: return@runCatching
                     val now = android.os.SystemClock.elapsedRealtime()
@@ -232,10 +244,20 @@ object MemoryLog {
                         }
                         val heap = Runtime.getRuntime()
                         val imageBytes = context.applicationContext.imageLoader.memoryCache?.size ?: ""
+                        val level = OlrPressure.level(device.availableKb)
+                        if (!pressureSnapshotTaken && (level == OlrPressure.Level.CRITICAL || level == OlrPressure.Level.EMERGENCY ||
+                                    (gpuDelta ?: 0) >= 128L * 1024)) {
+                            pressureSnapshotTaken = true
+                            runCatching { kernelSnapshot.appendText(OlrKernelMemory.snapshot("pressure_or_gpu_burst")) }
+                        }
+                        val counters = OlrKernelMemory.counters()
                         timeline.appendText(listOf(now - start, System.currentTimeMillis(), SessionState.phase.name,
                             marker, device.availableKb, device.swapFreeKb, gpu ?: "", psiSome ?: "", psiFull ?: "",
                             heap.totalMemory() - heap.freeMemory(), android.os.Debug.getNativeHeapAllocatedSize(),
-                            imageBytes, OlrPressure.level(device.availableKb).name).joinToString("\t", postfix = "\n"))
+                            imageBytes, level.name, device.freeKb, device.activeFileKb, device.inactiveFileKb,
+                            device.fileCachedKb, MemoryReadout.pressureTotal(pressure, "some"),
+                            MemoryReadout.pressureTotal(pressure, "full")).plus(counters).plus(gpuDelta)
+                            .joinToString("\t", postfix = "\n") { it?.toString().orEmpty() })
                     }
                     val fast = policy.fastMonitor && OlrMemoryPolicy.pressureRising(device, policyPrevious, psiSome)
                     if ((policy.enabled || policy.fastMonitor) && !SessionState.suspended && !SessionState.suspending &&
@@ -280,7 +302,7 @@ object MemoryLog {
                     previous = device
                     previousGpu = split.gpuKb
                 }
-                try { Thread.sleep(if (policy.timeline) 1_000L else if (policy.enabled || policy.fastMonitor) PERIOD_MS else DETAIL_MS) } catch (e: InterruptedException) { break }
+                try { Thread.sleep(if (policy.timeline) (1_000L - (android.os.SystemClock.elapsedRealtime() - iterationStart)).coerceAtLeast(100L) else if (policy.enabled || policy.fastMonitor) PERIOD_MS else DETAIL_MS) } catch (e: InterruptedException) { break }
             }
         }, "memory-log").apply { isDaemon = true; start() }
     }

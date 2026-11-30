@@ -29,12 +29,11 @@ internal class OlrMemoryPolicy(context: Context, steamSession: Boolean) {
             previous?.let { it.swapFreeKb - device.swapFreeKb } ?: 0,
             gpuGrowthKb, psiSome, psiFull, lastActionMs?.let { nowMs - it } ?: Long.MAX_VALUE,
         )
-        if (!trim) return
-        lastActionMs = nowMs
-        if (trimImages || saver != 0) {
+        if (trim && (trimImages || saver != 0)) {
+            lastActionMs = nowMs
             trimLauncherImages(app, "pressure")
         }
-        if (adviseFiles && !filesAdvised) {
+        if (adviseFiles && !filesAdvised && shouldTrim(device, previous, nowMs, null, psiSome)) {
             filesAdvised = true
             val acceptedBytes = runCatching { adviseImageCache() }
                 .onFailure { Log.w("Memory", "OLR image file cache advice unavailable", it) }.getOrNull()

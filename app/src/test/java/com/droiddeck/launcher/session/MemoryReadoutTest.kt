@@ -12,6 +12,9 @@ class MemoryReadoutTest {
         MemFree:          527864 kB
         MemAvailable:    3235768 kB
         Buffers:            1024 kB
+        Cached:           110000 kB
+        Active(file):     150000 kB
+        Inactive(file):   180000 kB
         SwapTotal:      16777212 kB
         SwapFree:       10358080 kB
     """.trimIndent()
@@ -20,6 +23,10 @@ class MemoryReadoutTest {
         val device = MemoryReadout.parseMeminfo(meminfo)!!
         assertEquals(11379920L - 3235768L, device.usedKb)
         assertEquals(16777212L - 10358080L, device.swapUsedKb)
+        assertEquals(527864L, device.freeKb)
+        assertEquals(110000L, device.fileCachedKb)
+        assertEquals(150000L, device.activeFileKb)
+        assertEquals(180000L, device.inactiveFileKb)
         assertEquals("7.8", MemoryReadout.gb(device.usedKb))
         assertEquals("10.9", MemoryReadout.gb(device.totalKb))
         assertEquals(0L, MemoryReadout.parseMeminfo("MemTotal: 100 kB\nMemAvailable: 40 kB\n")!!.swapUsedKb)
@@ -58,7 +65,16 @@ class MemoryReadoutTest {
         val psi = "some avg10=7.23 avg60=2.31 avg300=0.48 total=43198\nfull avg10=3.02 avg60=0.20 avg300=0.10 total=9876"
         assertEquals(7.23, MemoryReadout.pressureAverage(psi, "some")!!, 0.0)
         assertEquals(3.02, MemoryReadout.pressureAverage(psi, "full")!!, 0.0)
+        assertEquals(43198L, MemoryReadout.pressureTotal(psi, "some"))
         assertNull(MemoryReadout.pressureAverage("", "some"))
+        assertNull(MemoryReadout.pressureTotal("some avg10=0.30", "some"))
+    }
+
+    @Test fun kernelReclaimCountersPreserveMissingFieldsAndAvoidDoubleCountingAllocstalls() {
+        val input = "allocstall_normal 12\nallocstall_movable 8\npgscan_direct 51\npgsteal_kswapd 49\n"
+        assertEquals(listOf(20L, 51L, null, null, 49L, null), OlrKernelMemory.parseVmstat(input))
+        assertEquals(listOf(25L, 51L, null, null, 49L, null), OlrKernelMemory.parseVmstat(input + "allocstall 25\n"))
+        assertEquals(List<Long?>(6) { null }, OlrKernelMemory.parseVmstat(""))
     }
 
     @Test fun unavailableRollupMetricsDoNotBecomeZerosOrUseUnproportionalSwap() {
