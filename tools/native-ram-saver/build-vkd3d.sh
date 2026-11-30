@@ -4,7 +4,9 @@ set -euo pipefail
 source_dir=$(realpath "${1:?expected a recursive VKD3D-Proton checkout}")
 build_dir=$(realpath -m "${2:?expected a new build directory}")
 mode=${3:-experimental}
-patch="$(dirname "$(realpath "$0")")/vkd3d-pso-slots.patch"
+patch_dir=$(dirname "$(realpath "$0")")
+if [[ -d "$patch_dir/patches" ]]; then patch_dir="$patch_dir/patches"; fi
+patches=()
 commit=71cae091b06571e51446cf2a937f0b04c237c04d
 
 cd "$source_dir"
@@ -17,8 +19,10 @@ fi
 
 case "$mode" in
     experimental)
-        git apply "$patch"
-        trap 'git apply --reverse "$patch"' EXIT
+        patches=("$patch_dir/vkd3d-pso-slots.patch" "$patch_dir"/phase1-*.patch)
+        git apply --check "${patches[@]}"
+        git apply "${patches[@]}"
+        trap 'git apply --reverse "${patches[@]}"' EXIT
         ;;
     baseline) ;;
     *) echo "Unknown mode: $mode" >&2; exit 2 ;;

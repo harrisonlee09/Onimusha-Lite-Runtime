@@ -1,0 +1,277 @@
+diff --git a/include/private/vkd3d_file_utils.h b/include/private/vkd3d_file_utils.h
+index 013ac1d5..6a3f858d 100644
+--- a/include/private/vkd3d_file_utils.h
++++ b/include/private/vkd3d_file_utils.h
+@@ -32,6 +32,9 @@ struct vkd3d_memory_mapped_file
+ /* On failure, ensures the struct is cleared to zero.
+  * A reference to the file is kept through the memory mapping. */
+ bool vkd3d_file_map_read_only(const char *path, struct vkd3d_memory_mapped_file *file);
++/* Creates an immutable private temporary mapping alongside the existing disk cache. */
++bool vkd3d_file_map_spill_read_only(const char *cache_path, const void *data, size_t size,
++        struct vkd3d_memory_mapped_file *file);
+ /* Clears out file on unmap. */
+ void vkd3d_file_unmap(struct vkd3d_memory_mapped_file *file);
+ bool vkd3d_file_rename_overwrite(const char *from_path, const char *to_path);
+diff --git a/libs/vkd3d-common/file_utils.c b/libs/vkd3d-common/file_utils.c
+index 2eb31fdc..5d90715c 100644
+--- a/libs/vkd3d-common/file_utils.c
++++ b/libs/vkd3d-common/file_utils.c
+@@ -20,6 +20,7 @@
+ 
+ #include "vkd3d_file_utils.h"
+ #include "vkd3d_debug.h"
++#include "vkd3d_platform.h"
+ 
+ /* For disk cache. */
+ #ifdef _WIN32
+@@ -186,3 +187,90 @@ out:
+         file->mapped_size = 0;
+     return file->mapped != NULL;
+ }
++
++bool vkd3d_file_map_spill_read_only(const char *cache_path, const void *data, size_t size,
++        struct vkd3d_memory_mapped_file *file)
++{
++    char path[VKD3D_PATH_MAX + 64];
++    int path_length;
++
++    memset(file, 0, sizeof(*file));
++    if (!cache_path[0] || !size || size > 64 * 1024 * 1024)
++        return false;
++
++#ifdef _WIN32
++    {
++        static LONG serial;
++        HANDLE mapping, handle;
++        DWORD written;
++        unsigned int attempt;
++
++        handle = INVALID_HANDLE_VALUE;
++        for (attempt = 0; attempt < 8; ++attempt)
++        {
++            path_length = snprintf(path, sizeof(path), "%s.olr-spill-%lu-%lu", cache_path,
++                    (unsigned long)GetCurrentProcessId(), (unsigned long)InterlockedIncrement(&serial));
++            if (path_length < 0 || (size_t)path_length >= sizeof(path))
++                return false;
++            handle = CreateFileA(path, GENERIC_READ | GENERIC_WRITE | DELETE, 0, NULL, CREATE_NEW,
++                    FILE_ATTRIBUTE_NORMAL | FILE_FLAG_DELETE_ON_CLOSE, NULL);
++            if (handle != INVALID_HANDLE_VALUE)
++                break;
++            if (GetLastError() != ERROR_FILE_EXISTS)
++                return false;
++        }
++        if (handle == INVALID_HANDLE_VALUE)
++            return false;
++
++        if (WriteFile(handle, data, (DWORD)size, &written, NULL) && written == size && FlushFileBuffers(handle))
++        {
++            if ((mapping = CreateFileMappingA(handle, NULL, PAGE_READONLY, 0, 0, NULL)))
++            {
++                file->mapped = MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, size);
++                CloseHandle(mapping);
++            }
++        }
++        CloseHandle(handle);
++    }
++#else
++    {
++        const char *bytes = data;
++        size_t remaining = size;
++        ssize_t written;
++        int fd;
++
++        path_length = snprintf(path, sizeof(path), "%s.olr-spill-XXXXXX", cache_path);
++        if (path_length < 0 || (size_t)path_length >= sizeof(path))
++            return false;
++        if ((fd = mkostemp(path, O_CLOEXEC)) < 0)
++            return false;
++
++        if (unlink(path) == 0 && posix_fallocate(fd, 0, size) == 0)
++        {
++            while (remaining)
++            {
++                written = write(fd, bytes, remaining);
++                if (written < 0 && errno == EINTR)
++                    continue;
++                if (written <= 0)
++                    break;
++                bytes += written;
++                remaining -= written;
++            }
++            if (!remaining && fsync(fd) == 0)
++            {
++                posix_fadvise(fd, 0, size, POSIX_FADV_DONTNEED);
++                file->mapped = mmap(NULL, size, PROT_READ, MAP_SHARED, fd, 0);
++                if (file->mapped == MAP_FAILED)
++                    file->mapped = NULL;
++            }
++        }
++        close(fd);
++    }
++#endif
++
++    if (!file->mapped)
++        return false;
++    file->mapped_size = size;
++    return true;
++}
+diff --git a/libs/vkd3d/cache.c b/libs/vkd3d/cache.c
+index 2ab97aa0..1e37503b 100644
+--- a/libs/vkd3d/cache.c
++++ b/libs/vkd3d/cache.c
+@@ -33,7 +33,7 @@ struct vkd3d_cached_pipeline_data
+ {
+     const void *blob;
+     size_t blob_length;
+-    size_t is_new; /* Avoid padding issues. */
++    size_t is_new; /* Zero: borrowed; 1: heap; 2: owned file mapping. */
+     /* Need to internally hold a PSO and hand out the same one on subsequent LoadLibrary.
+      * This is a good performance boost for applications which load PSOs from library directly
+      * multiple times throughout the lifetime of an application. */
+@@ -47,6 +47,87 @@ struct vkd3d_cached_pipeline_entry
+     struct vkd3d_cached_pipeline_data data;
+ };
+ 
++enum
++{
++    OLR_SPILL_MIN_BYTES = 256 * 1024,
++    OLR_SPILL_LIMIT_BYTES = 128 * 1024 * 1024,
++    OLR_SPILL_LIMIT_COUNT = 64,
++};
++
++static pthread_once_t olr_fileback_once = PTHREAD_ONCE_INIT;
++static pthread_mutex_t olr_fileback_mutex = PTHREAD_MUTEX_INITIALIZER;
++static bool olr_fileback_enabled;
++static bool olr_fileback_failed;
++static size_t olr_fileback_bytes;
++static unsigned int olr_fileback_count;
++
++static void olr_fileback_init(void)
++{
++    char value[8];
++    olr_fileback_enabled = vkd3d_get_env_var("OLR_FILEBACK", value, sizeof(value)) && !strcmp(value, "1");
++}
++
++static void olr_fileback_release(size_t size)
++{
++    pthread_mutex_lock(&olr_fileback_mutex);
++    olr_fileback_bytes -= size;
++    --olr_fileback_count;
++    pthread_mutex_unlock(&olr_fileback_mutex);
++}
++
++static void vkd3d_pipeline_cache_release_owned_blob(struct vkd3d_cached_pipeline_data *data)
++{
++    if (data->is_new == 2)
++    {
++        struct vkd3d_memory_mapped_file mapping = { (void *)data->blob, data->blob_length };
++        vkd3d_file_unmap(&mapping);
++        olr_fileback_release(data->blob_length);
++    }
++    else if (data->is_new)
++        vkd3d_free((void *)data->blob);
++}
++
++static void olr_fileback_spill_blob(struct d3d12_pipeline_library *library,
++        struct vkd3d_cached_pipeline_data *data)
++{
++    struct vkd3d_memory_mapped_file mapping;
++    bool admitted;
++
++    if (!library->disk_cache_listener || data->blob_length < OLR_SPILL_MIN_BYTES ||
++            data->blob_length > 64 * 1024 * 1024)
++        return;
++    pthread_once(&olr_fileback_once, olr_fileback_init);
++    if (!olr_fileback_enabled)
++        return;
++
++    pthread_mutex_lock(&olr_fileback_mutex);
++    admitted = !olr_fileback_failed && olr_fileback_count < OLR_SPILL_LIMIT_COUNT &&
++            data->blob_length <= OLR_SPILL_LIMIT_BYTES - olr_fileback_bytes;
++    if (admitted)
++    {
++        olr_fileback_bytes += data->blob_length;
++        ++olr_fileback_count;
++    }
++    pthread_mutex_unlock(&olr_fileback_mutex);
++    if (!admitted)
++        return;
++
++    if (!vkd3d_file_map_spill_read_only(library->disk_cache_listener->write_path, data->blob,
++            data->blob_length, &mapping))
++    {
++        pthread_mutex_lock(&olr_fileback_mutex);
++        olr_fileback_failed = true;
++        pthread_mutex_unlock(&olr_fileback_mutex);
++        olr_fileback_release(data->blob_length);
++        WARN("OLR file-backed shader cache unavailable; keeping heap storage.\n");
++        return;
++    }
++
++    vkd3d_free((void *)data->blob);
++    data->blob = mapping.mapped;
++    data->is_new = 2;
++}
++
+ /* The stream format is used for internal magic cache.
+  * In this scheme, we optimize for append performance rather than read performance.
+  * TODO: This is a stepping stone for Fossilize integration, which would allow e.g. Steam to provide us with
+@@ -931,11 +1012,12 @@ static void vkd3d_shader_code_serialize_referenced(struct d3d12_pipeline_library
+         else
+             internal->checksum = 0;
+ 
++        olr_fileback_spill_blob(pipeline_library, &entry.data);
+         /* For duplicate, we won't insert. Just free the blob. */
+         if (!d3d12_pipeline_library_insert_hash_map_blob_internal(pipeline_library,
+                 &pipeline_library->spirv_cache_map, &entry))
+         {
+-            vkd3d_free(internal);
++            vkd3d_pipeline_cache_release_owned_blob(&entry.data);
+         }
+         else if (pipeline_library->disk_cache_listener)
+         {
+@@ -1067,11 +1149,12 @@ static VkResult vkd3d_serialize_pipeline_state_referenced(struct d3d12_pipeline_
+         else
+             internal->checksum = 0;
+ 
++        olr_fileback_spill_blob(pipeline_library, &entry.data);
+         /* For duplicate, we won't insert. Just free the blob. */
+         if (!d3d12_pipeline_library_insert_hash_map_blob_internal(pipeline_library,
+                 &pipeline_library->driver_cache_map, &entry))
+         {
+-            vkd3d_free(internal);
++            vkd3d_pipeline_cache_release_owned_blob(&entry.data);
+         }
+         else if (pipeline_library->disk_cache_listener)
+         {
+@@ -1433,7 +1516,7 @@ static void d3d12_pipeline_library_cleanup_map(struct hash_map *map)
+             if (e->data.is_new)
+             {
+                 vkd3d_free((void*)e->key.name);
+-                vkd3d_free((void*)e->data.blob);
++                vkd3d_pipeline_cache_release_owned_blob(&e->data);
+             }
+ 
+             if (e->data.state)
+@@ -2832,18 +2915,19 @@ static HRESULT vkd3d_pipeline_library_disk_cache_save_pipeline_state(struct vkd3
+ 
+     /* Now is the time to promote to a writer lock. */
+     rwlock_unlock_read(&library->mutex);
++    olr_fileback_spill_blob(library, &entry.data);
+ 
+     if ((rc = rwlock_lock_write(&library->mutex)))
+     {
+         ERR("Failed to lock mutex, rc %d.\n", rc);
+-        vkd3d_free(new_blob);
++        vkd3d_pipeline_cache_release_owned_blob(&entry.data);
+         return hresult_from_errno(rc);
+     }
+ 
+     if (!d3d12_pipeline_library_insert_hash_map_blob_locked(library, &library->pso_map, &entry))
+     {
+         /* Found duplicate. */
+-        vkd3d_free(new_blob);
++        vkd3d_pipeline_cache_release_owned_blob(&entry.data);
+         rwlock_unlock_write(&library->mutex);
+         return E_OUTOFMEMORY;
+     }

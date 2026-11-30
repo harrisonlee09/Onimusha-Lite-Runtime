@@ -1,0 +1,55 @@
+diff --git a/libs/vkd3d/device.c b/libs/vkd3d/device.c
+index 08b9e26..e7830fd 100644
+--- a/libs/vkd3d/device.c
++++ b/libs/vkd3d/device.c
+@@ -3490,6 +3490,8 @@ HRESULT d3d12_device_get_scratch_buffer(struct d3d12_device *device, enum vkd3d_
+     return d3d12_device_create_scratch_buffer(device, kind, pool->block_size, memory_types, scratch);
+ }
+ 
++#define OLR_IDLE_SCRATCH_BUFFER_CAP 4u
++
+ void d3d12_device_return_scratch_buffer(struct d3d12_device *device, enum vkd3d_scratch_pool_kind kind,
+         const struct vkd3d_scratch_buffer *scratch)
+ {
+@@ -3505,7 +3507,8 @@ void d3d12_device_return_scratch_buffer(struct d3d12_device *device, enum vkd3d_
+             pool->high_water_mark = pool->scratch_buffer_count;
+ 
+             /* Warn if we're starting to fill up. Potential performance issue afoot. */
+-            if (pool->high_water_mark > pool->scratch_buffer_size / 2)
++            if (pool->scratch_buffer_size != OLR_IDLE_SCRATCH_BUFFER_CAP &&
++                    pool->high_water_mark > pool->scratch_buffer_size / 2)
+             {
+                 WARN("New high water mark: %u scratch buffers in flight for kind %u (%"PRIu64" bytes).\n",
+                         pool->high_water_mark, kind, pool->high_water_mark * pool->block_size);
+@@ -3517,7 +3520,8 @@ void d3d12_device_return_scratch_buffer(struct d3d12_device *device, enum vkd3d_
+     {
+         pthread_mutex_unlock(&device->mutex);
+         d3d12_device_destroy_scratch_buffer(device, scratch);
+-        WARN("Too many scratch buffers in flight, cannot recycle kind %u.\n", kind);
++        if (pool->scratch_buffer_size != OLR_IDLE_SCRATCH_BUFFER_CAP)
++            WARN("Too many scratch buffers in flight, cannot recycle kind %u.\n", kind);
+     }
+ }
+ 
+@@ -10536,6 +10540,7 @@ extern CONST_VTBL struct IAmdExtAntiLagApiVtbl d3d_amd_ext_anti_lag_vtbl;
+ 
+ static void vkd3d_scratch_pool_init(struct d3d12_device *device)
+ {
++    char value[16];
+     unsigned int i;
+ 
+     for (i = 0; i < VKD3D_SCRATCH_POOL_KIND_COUNT; i++)
+@@ -10565,6 +10570,13 @@ static void vkd3d_scratch_pool_init(struct d3d12_device *device)
+      * Tuned for Starfield which is the "worst case scenario" so far. */
+     device->scratch_pools[VKD3D_SCRATCH_POOL_KIND_INDIRECT_PREPROCESS].scratch_buffer_size =
+             VKD3D_SCRATCH_BUFFER_COUNT_INDIRECT_PREPROCESS;
++
++    if (vkd3d_get_env_var("OLR_GPU_MEMORY_POOL", value, sizeof(value)) && !strcmp(value, "1"))
++    {
++        for (i = 0; i < VKD3D_SCRATCH_POOL_KIND_COUNT; i++)
++            device->scratch_pools[i].scratch_buffer_size = OLR_IDLE_SCRATCH_BUFFER_CAP;
++        INFO("OLR retained scratch buffers per pool: %u.\n", OLR_IDLE_SCRATCH_BUFFER_CAP);
++    }
+ }
+ 
+ static HRESULT d3d12_device_create_sparse_init_timeline(struct d3d12_device *device)

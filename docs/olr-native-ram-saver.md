@@ -31,3 +31,20 @@ The seven Banana Native Makefile targets passed independently with Debian GCC 14
 Use a separate copy of the compatibility tool. Preserve the installed Proton build, Wine prefix, shader cache, game saves and Steam settings. Replace only the ARM64X `d3d12.dll` and `d3d12core.dll` pair in that copy after locating the active architecture-specific copies; check the game log to ensure it loads the new pair. Do not mix DLLs from the baseline and experimental builds. First compare the original installed tool against the independent baseline. Then compare the patched pair with the variable unset against the same pair with Steam launch option `OLR_VKD3D_PSO_SLOTS=1 %command%`. Unset or any other value preserves uncapped behavior; 2 and 4 can be tested separately. Remove the launch option and reselect the original Steam compatibility tool to roll back. Treat any startup hang, Vulkan error or output difference as a compatibility failure.
 
 Keep Proton, Turnip, resolution and shader-cache conditions constant across the gate comparison. Compare cold and warm runs separately, including compiler peak concurrency and native memory, compilation wall time, KGSL peak, minimum MemFree/MemAvailable, menu 60 seconds, gameplay 20 minutes, rendering integrity, FPS, stutter and I/O. The S24 Ultra results and 2,500–3,000 MiB target remain unverified.
+
+## Phase 1 bundle
+
+The Phase 1 Artifact contains a baseline DLL pair and an integrated experimental DLL pair. Leave Steam and Proton stopped before switching either pair. Extract the Artifact, check `sha256sum -c SHA256SUMS`, and use a dedicated copy of your Steam compatibility tool. Substituting that copy's actual ARM64X DLL directory in the following commands keeps the official Proton installation available:
+
+```bash
+python3 swap-dlls.py install '/path/to/copied-proton/active-arm64x-dll-directory'
+python3 swap-dlls.py rollback '/path/to/copied-proton/active-arm64x-dll-directory'
+```
+
+The script verifies the packaged pair before it writes, retains the original pair inside the copied tool, and refuses rollback over a third-party DLL change. Game files, the Wine prefix and Steam Cloud are outside this script's scope.
+
+Keep all variables unset for the first run with the experimental pair. Test the PSO cap and the optional pool change one at a time, then together. `OLR_GPU_MEMORY_POOL=1` reduces how many unused scratch buffers VKD3D retains after the original GPU lifetime checks. See `phase1-pool.md` for the accounting and limitations. The app and Turnip binary remain the existing versions. No allocation limit is applied to active images.
+
+`OLR_FILEBACK=1` allows VKD3D to spill selected newly serialized immutable CPU-side pipeline-cache blobs to bounded temporary file mappings. This shifts eligible anonymous allocations to file-backed storage after a successful write and mapping, with existing heap storage retained on failure. Try it separately and watch storage I/O and shader-loading time. It does not change active GPU allocations. The integrated pair adds the Windows file write and flush imports required for this path.
+
+Phase 1 omits the live engine texture cache budget until its control point and units are verified. The OTRS texture experiment is a separate offline asset transformation. The existing Turnip IR3 change is unaffected. See `olr-native-texture-research.md` for the texture budget and zero-sharing blockers.
