@@ -62,7 +62,7 @@ jobs:
           x64_image=debian@sha256:c0a2ad73611131275b0e9a2e7544cfe3725f4268d4085d8c6f61fdd55aef7917
           docker run --rm --platform linux/arm64 --network none --entrypoint /qemu \
             -v "$RUNNER_TEMP/qemu-aarch64:/qemu:ro" \
-            -v "$RUNNER_TEMP/linux-arm64:/otrs:ro" "$arm_image" /otrs/otrs self-test \
+            -v "$RUNNER_TEMP/linux-arm64:/otrs:ro" "$arm_image" /otrs/otrs /otrs/otrs self-test \
             2>&1 | tee out/otrs-linux-arm64-test.txt
           docker run --rm --platform linux/amd64 --network none \
             -v "$RUNNER_TEMP/linux-x64:/otrs:ro" "$x64_image" /otrs/otrs self-test \
