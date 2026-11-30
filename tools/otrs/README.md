@@ -1,6 +1,6 @@
 # Onimusha Texture RAM Saver
 
-OTRS is an offline Windows x64 CLI for a local Steam installation of Onimusha: Way of the Sword. It reads numbered patch archives before the base PAK and matches entries against the Onimusha resource filename catalog. It processes one qualifying texture at a time and writes only changed resources outside the game directory.
+OTRS is an offline command-line tool for a local Steam installation of Onimusha: Way of the Sword. It reads numbered patch archives before the base PAK and matches entries against the Onimusha resource filename catalog. It processes one qualifying texture at a time and writes only changed resources outside the game directory.
 
 Download [oniws_files.list](https://raw.githubusercontent.com/kagenocookie/REE-Lib-Resources/3f14ace91dff014b3767f124e5c67212e35c02e1/oniws/oniws_files.list) from the pinned REE-Lib-Resources revision. It is a filename catalog. Never upload the output patches or game files.
 
@@ -13,9 +13,13 @@ Download [oniws_files.list](https://raw.githubusercontent.com/kagenocookie/REE-L
 
 Scan reports candidate counts, the estimated total output TEX bytes and the estimated reduction in BC texture payload bytes. The GPU estimate excludes alignment, cache behavior and driver allocations. Optimize generates the JSON/TXT reports and the SHA-256 manifest. The profile controls the longest dimension. `original` preserves the source, `lite` caps it at 2048, `strong` at 1024 and `ultra-strong` at 512. The tool drops existing high-resolution mip levels and preserves the stored compression and bytes of remaining levels.
 
-The converter selects Onimusha's Modern serializer via `GameName.oniws`, independently of the shared PRAGMATA file version. Eligible resources are single-image, 2D, recognized BC-format textures in selected character, stage and ground material paths. Streaming flags, streaming companions, encrypted entries, unsupported layouts, multi-image and special-purpose resources are skipped. This version has no joint streaming-pair rewrite. A patched PAK contains only verified output changes and is reread and hashed before publication. Its filename convention comes from REE Content Editor. Loading and override priority in the retail game are awaiting validation. Export PAKs outside the game folder and choose a free numbered name for any later controlled device trial.
+The converter selects Onimusha's Modern serializer via `GameName.oniws`, independently of the shared PRAGMATA file version. Eligible resources are single-image, 2D, recognized BC-format textures in selected character, stage and ground material paths. Encrypted entries, unsupported layouts, multi-image and special-purpose resources are skipped. Streaming resources are skipped by default. A patched PAK contains only verified output changes and is reread and hashed before publication. Its filename convention comes from REE Content Editor. Loading and override priority in the retail game are awaiting validation. Export PAKs outside the game folder and choose a free numbered name for any later controlled device trial.
 
 `--max-entry-mib` defaults to 64 and accepts up to 128. It bounds each source entry and its output, with additional memory used by archive tables and managed buffers. Scan first to estimate required space. The tool checks available space before writing each output payload. To resume an interrupted run, repeat the same optimize command with the same source and profile. Existing files are accepted only if they match the newly generated output.
+
+## Phase 2 streaming pairs
+
+On Linux use `./otrs` in place of the Windows executable. See `phase2-otrs-platforms.md` for binaries and Konsole instructions. Add `--experimental-streaming` to both scan and optimize to include the supported subset of paired textures. Use a new output directory when changing that option. The full-resolution companion and lower-resolution base must resolve in the same effective archive, agree on metadata, and have byte-identical overlapping BC mip levels. OTRS trims both by the same number of levels, preserves their mip delta and streaming flags, and verifies both outputs together. Unsupported or ambiguous pairs are skipped. Synthetic tests pass, and retail game loading still needs verification.
 
 ## Experimental loose overrides
 

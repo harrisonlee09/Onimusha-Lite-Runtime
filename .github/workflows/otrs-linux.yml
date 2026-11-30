@@ -12,6 +12,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: otrs-phase2-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   linux:
     if: github.ref == 'refs/heads/olr-native-phase2'
