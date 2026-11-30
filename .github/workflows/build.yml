@@ -637,10 +637,10 @@ jobs:
             ~/.cache/droiddeck-build
           key: pack-inputs-v2-${{ hashFiles('tools/packs/build.sh', 'tools/packs/fetch-verified.sh', 'tools/packs/tracking/release.env', 'tools/packs/zstd/release.env', 'tools/powervr/release.json') }}
           restore-keys: pack-inputs-v2-
+      - name: Prepare checksum-pinned PowerVR inputs
+        run: python3 tools/powervr/fetch.py
       - name: Build the add-on packs
-        run: |
-          python3 tools/powervr/fetch.py
-          bash tools/packs/build.sh app/build/packs
+        run: bash tools/packs/build.sh app/build/packs
 
       - name: Pin the Syncthing source
         id: syncthing-src
