@@ -1308,6 +1308,23 @@ object SessionPrefs {
     const val MEMORY_HUD_SIMPLE = "simple"
     const val MEMORY_HUD_ADVANCED = "advanced"
 
+    val OLR_IMAGE_LIMITS = listOf(0, 32, 64, 128)
+
+    fun olrGraphicsMemory(context: Context) = prefs(context).getInt("olrGraphicsMemory", 0).coerceIn(0, 2)
+    fun setOlrGraphicsMemory(context: Context, mode: Int) =
+        prefs(context).edit().putInt("olrGraphicsMemory", mode.coerceIn(0, 2)).apply()
+
+    fun olrImageLimit(context: Context) =
+        prefs(context).getInt("olrImageLimit", 0).takeIf { it in OLR_IMAGE_LIMITS } ?: 0
+    fun setOlrImageLimit(context: Context, mib: Int) {
+        require(mib in OLR_IMAGE_LIMITS)
+        prefs(context).edit().putInt("olrImageLimit", mib).apply()
+    }
+
+    fun olrTimeline(context: Context) = prefs(context).getBoolean("olrTimeline", false)
+    fun setOlrTimeline(context: Context, on: Boolean) =
+        prefs(context).edit().putBoolean("olrTimeline", on).apply()
+
     fun olrProfile(context: Context) = prefs(context).getString("olrProfile", "standard") ?: "standard"
     fun olrExtras(context: Context) = prefs(context).getInt("olrExtras", 0)
     fun olrGraphicsReduced(context: Context, mode: String) =
@@ -1319,7 +1336,7 @@ object SessionPrefs {
     const val OLR_BACKGROUND = 2
     const val OLR_FAST_MONITOR = 4
     const val OLR_GRAPHICS = 8
-    val OLR_BUDGETS = listOf(64, 128, 256, 512)
+    val OLR_BUDGETS = listOf(64, 128, 256, 512, 1024)
 
     fun setOlrExtras(context: Context, flags: Int) = prefs(context).edit().putInt("olrExtras", flags).apply()
 

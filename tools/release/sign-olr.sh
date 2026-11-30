@@ -58,7 +58,7 @@ badging = (work / "badging.txt").read_text().splitlines()
 package = next(line for line in badging if line.startswith("package:"))
 fields = dict(re.findall(r"(\w+)='([^']*)'", package))
 if (fields.get("name"), fields.get("versionCode"), fields.get("versionName")) != (
-    "com.droiddeck.launcher.olr", "2", "0.2.0"
+    "com.droiddeck.launcher.olr", "3", "0.3.0"
 ):
     sys.exit(f"Unexpected APK identity: {package}")
 permissions = [line for line in badging if line.startswith("uses-permission")]
@@ -80,6 +80,6 @@ with ZipFile(work / "signed.apk") as apk:
 PY
 
 mkdir -p "$output"
-cp "$work/signed.apk" "$output/Onimusha-Lite-Runtime-v0.2.0.apk"
+cp "$work/signed.apk" "$output/Onimusha-Lite-Runtime-v0.3.0.apk"
 cp "$work/"{signature.txt,manifest-audit.txt,manifest-tree.txt,packaged-files.sha256} "$output/"
-(cd "$output" && sha256sum Onimusha-Lite-Runtime-v0.2.0.apk > SHA256SUMS)
+(cd "$output" && sha256sum Onimusha-Lite-Runtime-v0.3.0.apk > SHA256SUMS)

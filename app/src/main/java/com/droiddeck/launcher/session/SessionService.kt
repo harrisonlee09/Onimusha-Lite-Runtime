@@ -1752,6 +1752,11 @@ class SessionService : Service() {
                     if (!seen) {
                         Log.i(TAG, "game $gameId started; tracking its exit")
                         mainHandler.post {
+                            if (token == gameExitWatchToken && gen == sessionGen && SessionState.running) {
+                                SessionEvents.record("steam.game_process_seen", mapOf("gameId" to gameId))
+                            }
+                        }
+                        mainHandler.post {
                             if (token == gameExitWatchToken && gen == sessionGen &&
                                 pendingSteamPreviousGamePending &&
                                 pendingSteamPreviousGameId == previousGameId) {

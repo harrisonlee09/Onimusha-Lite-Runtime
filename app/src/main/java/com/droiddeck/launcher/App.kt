@@ -6,7 +6,21 @@ import com.droiddeck.launcher.session.CrashHandler
 import com.droiddeck.launcher.session.EnhancedSessionLogShare
 import com.droiddeck.launcher.session.GpuClockPin
 
-class App : Application() {
+class App : Application(), coil.ImageLoaderFactory {
+    override fun newImageLoader(): coil.ImageLoader {
+        val builder = coil.ImageLoader.Builder(this)
+        val limit = com.droiddeck.launcher.session.SessionPrefs.olrImageLimit(this)
+        if (limit != 0) {
+            builder.memoryCache {
+                coil.memory.MemoryCache.Builder(this)
+                    .maxSizeBytes(limit * 1024 * 1024)
+                    .weakReferencesEnabled(false)
+                    .build()
+            }
+        }
+        return builder.build()
+    }
+
     override fun attachBaseContext(base: android.content.Context) {
         super.attachBaseContext(com.droiddeck.launcher.core.AppLanguage.wrap(base))
         val process = if (android.os.Build.VERSION.SDK_INT >= 28) Application.getProcessName() else packageName

@@ -577,10 +577,10 @@ object SessionArtifacts {
                             (if (newest) "" else "Steam's logs are not included: a later session has overwritten them.\n") +
                             "crash.log holds Android's crash buffer as of the next app start - if this\n" +
                             "session died of a crash, the entry is in there unless the device rebooted.\n" +
-                            (if (newest) exitReasons(context) else "")
+                            (if (newest) exitReasons(context, dir) else "")
                     )
                     restartNote(File(dir, "device.txt").lastModified(), bootedAt())?.let { recoveryNote.appendText(it) }
-                    if (newest && lastExitForMemory(context)) killedForMemory = true
+                    if (newest && lastExitForMemory(context, dir)) killedForMemory = true
                 }
                 if (recoveryPreviouslyAttempted && !runtimeCaptured.exists() &&
                     (runtimeExpired.exists() || !beforeGuestStart) &&
@@ -661,21 +661,27 @@ object SessionArtifacts {
     }
 
     /** Android's newest record for this app's main process says it was killed for memory. */
-    private fun lastExitForMemory(context: Context): Boolean {
+    private fun sessionExitRecords(context: Context, folder: File): List<android.app.ApplicationExitInfo> {
+        if (android.os.Build.VERSION.SDK_INT < 30) return emptyList()
+        val start = File(folder, "device.txt").lastModified()
+        if (start <= 0L) return emptyList()
+        val am = context.getSystemService(android.app.ActivityManager::class.java) ?: return emptyList()
+        return am.getHistoricalProcessExitReasons(context.packageName, 0, 16).filter { it.timestamp >= start }
+    }
+
+    private fun lastExitForMemory(context: Context, folder: File): Boolean {
         if (android.os.Build.VERSION.SDK_INT < 30) return false
         return runCatching {
-            val am = context.getSystemService(android.app.ActivityManager::class.java) ?: return false
-            am.getHistoricalProcessExitReasons(context.packageName, 0, 3)
+            sessionExitRecords(context, folder)
                 .firstOrNull { it.processName == context.packageName }
                 ?.reason == android.app.ApplicationExitInfo.REASON_LOW_MEMORY
         }.getOrDefault(false)
     }
 
-    private fun exitReasons(context: Context): String {
+    private fun exitReasons(context: Context, folder: File): String {
         if (android.os.Build.VERSION.SDK_INT < 30) return ""
         return runCatching {
-            val am = context.getSystemService(android.app.ActivityManager::class.java) ?: return ""
-            val reasons = am.getHistoricalProcessExitReasons(context.packageName, 0, 3)
+            val reasons = sessionExitRecords(context, folder)
             if (reasons.isEmpty()) return ""
             val fmt = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.US)
             buildString {

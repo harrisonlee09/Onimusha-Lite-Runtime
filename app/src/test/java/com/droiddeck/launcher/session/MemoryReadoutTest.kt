@@ -102,4 +102,23 @@ class MemoryReadoutTest {
         )
         assertTrue(MemoryLog.line(device, split.copy(gpuKb = null)).endsWith("device KGSL ? MB"))
     }
+    @Test fun pressureBandsAndReclaimCooldown() {
+        fun reclaim(availableMiB: Int, strong: Boolean = false, loss: Long = 0,
+                    gpu: Long? = null, full: Double? = null, elapsed: Long = 60_000) =
+            OlrPressure.reclaim(strong, availableMiB * 1024L, loss, 0, gpu, null, full, elapsed)
+
+        assertEquals(OlrPressure.Level.NORMAL, OlrPressure.level(2561L * 1024))
+        assertEquals(OlrPressure.Level.WARNING, OlrPressure.level(1792L * 1024))
+        assertEquals(OlrPressure.Level.CRITICAL, OlrPressure.level(1024L * 1024))
+        assertEquals(OlrPressure.Level.EMERGENCY, OlrPressure.level(1023L * 1024))
+        assertTrue(reclaim(1500, full = 1.0))
+        assertFalse(reclaim(1500))
+        assertTrue(reclaim(1500, strong = true, elapsed = 20_000))
+        assertFalse(reclaim(1500, strong = true, elapsed = 19_999))
+        assertTrue(reclaim(2000, strong = true, loss = 100 * 1024L, gpu = 80 * 1024L))
+        assertFalse(reclaim(2600, strong = true, loss = 100 * 1024L, full = 3.0))
+        assertTrue(reclaim(900, elapsed = 10_000))
+        assertFalse(reclaim(900, elapsed = 9_999))
+    }
+
 }

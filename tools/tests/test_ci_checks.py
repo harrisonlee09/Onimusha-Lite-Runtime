@@ -129,4 +129,4 @@ class CiChecksTest(unittest.TestCase):
         self.assertEqual(release['needs'], ['checks'])
         self.assertEqual(release['environment'], 'olr-release')
         self.assertIn("github.event_name != 'pull_request'", release['if'])
-        self.assertEqual(release['steps'][-1]['with']['name'], 'Onimusha-Lite-Runtime-v0.2.0')
+        self.assertEqual(release['steps'][-1]['with']['name'], 'Onimusha-Lite-Runtime-v0.3.0')

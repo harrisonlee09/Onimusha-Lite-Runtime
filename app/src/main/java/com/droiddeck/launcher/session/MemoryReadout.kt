@@ -6,6 +6,7 @@ import android.os.Looper
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import coil.imageLoader
 import com.droiddeck.launcher.R
 import java.io.File
 import java.util.Locale
@@ -156,7 +157,7 @@ internal object MemoryReadout {
         return stat.substring(close + 2).split(' ').getOrNull(1)?.toIntOrNull()
     }
 
-    private fun gpuKb(): Long? = runCatching {
+    internal fun gpuKb(): Long? = runCatching {
         File("/sys/class/kgsl/kgsl/page_alloc").readText().trim().split(Regex("\\s+"))[0].toLong() / 1024
     }.getOrNull()
 }
@@ -178,6 +179,8 @@ object MemoryLog {
     fun start(context: Context, directory: File) {
         if (thread != null) return
         val output = File(directory, "olr-memory-v2.tsv")
+        val timeline = File(directory, "olr-memory-timeline.tsv")
+        val markerFile = File(directory, "olr-marker.txt")
         val policy = OlrMemoryPolicy(context, SessionState.mode == SessionService.MODE_STEAM)
         thread = Thread({
             var previous: MemoryReadout.Device? = null
@@ -188,6 +191,12 @@ object MemoryLog {
             var previousGpu: Long? = null
             var lastDetail = start - DETAIL_MS
             var lastScanMs = 0L
+            var lastTimelineGpu: Long? = null
+            var marker = ""
+            val allowedMarkers = setOf("shader_compile", "capcom_logo", "save_notice", "pre_menu", "menu_first_frame", "menu_10s")
+            if (policy.timeline && !timeline.exists()) runCatching {
+                timeline.writeText("elapsed_ms\twall_ms\tsession_phase\tmarker\tavailable_kib\tswap_free_kib\tkgsl_device_kib\tpsi_some\tpsi_full\tjava_heap_bytes\tnative_heap_bytes\tcoil_bytes\tpressure\n")
+            }
             val header = listOf("phase", "elapsed_ms", "system_total_kib", "available_kib", "available_delta_kib",
                 "system_swap_used_kib", "system_swap_delta_kib", "system_cached_kib", "system_sreclaimable_kib",
                 "system_shmem_kib", "kgsl_device_kib", "kgsl_device_delta_kib", "psi_some_avg10", "psi_full_avg10") +
@@ -206,10 +215,32 @@ object MemoryLog {
                     val now = android.os.SystemClock.elapsedRealtime()
                     val pressure = MemoryReadout.pressure()
                     val psiSome = MemoryReadout.pressureAverage(pressure, "some")
+                    val psiFull = MemoryReadout.pressureAverage(pressure, "full")
+                    val gpu = if (policy.timeline) MemoryReadout.gpuKb() else null
+                    val gpuDelta = gpu?.let { current -> lastTimelineGpu?.let { current - it } }
+                    lastTimelineGpu = gpu
+                    if (policy.timeline && timeline.length() < MAX_FILE_BYTES) {
+                        if (markerFile.length() in 1..48) {
+                            val sample = runCatching {
+                                markerFile.inputStream().use { input ->
+                                    val bytes = ByteArray(49)
+                                    val count = input.read(bytes)
+                                    if (count in 1..48) String(bytes, 0, count, Charsets.UTF_8).trim() else ""
+                                }
+                            }.getOrDefault("")
+                            if (sample in allowedMarkers) marker = sample
+                        }
+                        val heap = Runtime.getRuntime()
+                        val imageBytes = context.applicationContext.imageLoader.memoryCache?.size ?: ""
+                        timeline.appendText(listOf(now - start, System.currentTimeMillis(), SessionState.phase.name,
+                            marker, device.availableKb, device.swapFreeKb, gpu ?: "", psiSome ?: "", psiFull ?: "",
+                            heap.totalMemory() - heap.freeMemory(), android.os.Debug.getNativeHeapAllocatedSize(),
+                            imageBytes, OlrPressure.level(device.availableKb).name).joinToString("\t", postfix = "\n"))
+                    }
                     val fast = policy.fastMonitor && OlrMemoryPolicy.pressureRising(device, policyPrevious, psiSome)
                     if ((policy.enabled || policy.fastMonitor) && !SessionState.suspended && !SessionState.suspending &&
                         !SessionState.stopRequested && !Thread.currentThread().isInterrupted) {
-                        if (policy.enabled) policy.sample(device, policyPrevious, now, psiSome)
+                        if (policy.enabled) policy.sample(device, policyPrevious, now, psiSome, psiFull, gpuDelta)
                         policyPrevious = device
                     } else {
                         policyPrevious = null
@@ -220,7 +251,7 @@ object MemoryLog {
                     val breakdown = mutableMapOf<MemoryReadout.ProcessGroup, MemoryReadout.ProcessMemory>()
                     val scanStart = android.os.SystemClock.elapsedRealtime()
                     val split = MemoryReadout.split(breakdown = breakdown,
-                        rollupBudgetNanos = if (fast) 100_000_000L else Long.MAX_VALUE)
+                        rollupBudgetNanos = if (fast || policy.timeline) 100_000_000L else Long.MAX_VALUE)
                     lastScanMs = android.os.SystemClock.elapsedRealtime() - scanStart
                     android.util.Log.i(TAG, line(device, split))
                     val prior = previous
@@ -249,7 +280,7 @@ object MemoryLog {
                     previous = device
                     previousGpu = split.gpuKb
                 }
-                try { Thread.sleep(if (policy.enabled || policy.fastMonitor) PERIOD_MS else DETAIL_MS) } catch (e: InterruptedException) { break }
+                try { Thread.sleep(if (policy.timeline) 1_000L else if (policy.enabled || policy.fastMonitor) PERIOD_MS else DETAIL_MS) } catch (e: InterruptedException) { break }
             }
         }, "memory-log").apply { isDaemon = true; start() }
     }

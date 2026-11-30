@@ -3,7 +3,7 @@ run-name: ${{ github.event_name == 'pull_request' && format('building pr {0} on 
 
 on:
   push:
-    branches: [ olr-v0.2.0 ]
+    branches: [ olr-v0.3.0 ]
     paths-ignore:
       - '**/*.md'
       - 'LICENSE'
@@ -999,7 +999,7 @@ jobs:
   release-apk:
     name: Scan and sign the OLR release APK
     needs: [checks]
-    if: github.repository == 'harrisonlee09/Onimusha-Lite-Runtime' && github.ref == 'refs/heads/olr-v0.2.0' && github.event_name != 'pull_request'
+    if: github.repository == 'harrisonlee09/Onimusha-Lite-Runtime' && github.ref == 'refs/heads/olr-v0.3.0' && github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     environment: olr-release
@@ -1040,7 +1040,7 @@ jobs:
           cp signing-input/antivirus.txt olr-artifact/antivirus.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: Onimusha-Lite-Runtime-v0.2.0
+          name: Onimusha-Lite-Runtime-v0.3.0
           path: olr-artifact/
           if-no-files-found: error
           retention-days: 30

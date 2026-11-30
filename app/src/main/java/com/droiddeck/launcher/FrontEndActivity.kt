@@ -701,11 +701,17 @@ class FrontEndActivity : ComponentActivity(), com.droiddeck.launcher.ui.AgentPet
     private var adbPaired by mutableStateOf(false)
     private var olrProfile by mutableStateOf("standard")
     private var olrExtras by mutableStateOf(0)
+    private var olrGraphicsMemory by mutableStateOf(0)
+    private var olrImageLimit by mutableStateOf(0)
+    private var olrTimeline by mutableStateOf(false)
     private var olrBudget by mutableStateOf(64)
 
     private fun readOlrSettings() {
         olrProfile = SessionPrefs.olrProfile(this)
         olrExtras = SessionPrefs.olrExtras(this)
+        olrGraphicsMemory = SessionPrefs.olrGraphicsMemory(this)
+        olrImageLimit = SessionPrefs.olrImageLimit(this)
+        olrTimeline = SessionPrefs.olrTimeline(this)
         olrBudget = SessionPrefs.olrBudget(this)
         olrSteamSoftware = SessionPrefs.olrSteamSoftware(this)
         olrAggressiveMemory = SessionPrefs.olrAggressiveMemory(this)
@@ -1438,6 +1444,7 @@ class FrontEndActivity : ComponentActivity(), com.droiddeck.launcher.ui.AgentPet
                         vacDiagnostics = vacDiagnostics, agentCommands = agentCommands,
                         graphicsLogs = graphicsLogs, steamGpuDrawing = steamGpuDrawing, bridgeFellBack = bridgeFellBack, bridgeFellBackMemory = bridgeFellBackMemory,
                         buildWatermark = buildWatermark,
+                        olrGraphicsMemory = olrGraphicsMemory, olrImageLimit = olrImageLimit, olrTimeline = olrTimeline,
                         olrProfile = olrProfile, olrExtras = olrExtras, olrBudget = olrBudget,
                         olrSteamSoftware = olrSteamSoftware, olrAggressiveMemory = olrAggressiveMemory,
                         olrFileCacheAdvice = olrFileCacheAdvice,
@@ -1712,6 +1719,9 @@ class FrontEndActivity : ComponentActivity(), com.droiddeck.launcher.ui.AgentPet
                             agentCommands = com.droiddeck.launcher.agent.AgentAccess.commandsEnabled(this)
                         },
                         onClearCachedApps = { on -> SessionPrefs.setClearCachedApps(this, on); clearCachedApps = on },
+                        onOlrGraphicsMemory = { SessionPrefs.setOlrGraphicsMemory(this, it); olrGraphicsMemory = it },
+                        onOlrImageLimit = { SessionPrefs.setOlrImageLimit(this, it); olrImageLimit = it },
+                        onOlrTimeline = { SessionPrefs.setOlrTimeline(this, it); olrTimeline = it },
                         onOlrProfile = { SessionPrefs.setOlrProfile(this, it); readOlrSettings() },
                         onOlrExtras = { SessionPrefs.setOlrExtras(this, it); olrExtras = it },
                         onOlrBudget = { SessionPrefs.setOlrBudget(this, it); olrBudget = it },

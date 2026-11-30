@@ -740,6 +740,18 @@ private fun MemoryGroup(s: FrontEndState, a: FrontEndActions, host: MenuHost, on
             ),
             s.memoryHud, onPick = a.onMemoryHud,
         )
+        ChoiceRow(host, "olr-graphics-memory", stringResource(R.string.olr_graphics_memory),
+            stringResource(R.string.olr_graphics_memory_hint),
+            listOf(0 to stringResource(R.string.game_env_off), 1 to "RAM Saver", 2 to "RAM Saver Strong"),
+            s.olrGraphicsMemory, onPick = a.onOlrGraphicsMemory)
+        ChoiceRow(host, "olr-image-limit", stringResource(R.string.olr_image_limit),
+            stringResource(R.string.olr_image_limit_hint),
+            com.droiddeck.launcher.session.SessionPrefs.OLR_IMAGE_LIMITS.map {
+                it to if (it == 0) stringResource(R.string.game_env_off) else "$it MiB"
+            },
+            s.olrImageLimit, onPick = a.onOlrImageLimit)
+        ToggleRow(host, "olr-timeline", stringResource(R.string.olr_timeline),
+            null, s.olrTimeline, onChange = a.onOlrTimeline)
         ChoiceRow(host, "olr-runtime-profile", stringResource(R.string.olr_runtime_profile),
             stringResource(R.string.olr_runtime_profile_hint),
             listOf("standard" to "Standard", "lite" to "Lite", "ultra" to "Ultra Lite"),

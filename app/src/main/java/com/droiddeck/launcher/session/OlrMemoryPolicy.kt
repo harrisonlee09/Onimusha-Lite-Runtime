@@ -8,18 +8,30 @@ import java.nio.file.Files
 internal class OlrMemoryPolicy(context: Context, steamSession: Boolean) {
     private val app = context.applicationContext
     private val trimImages = steamSession && SessionPrefs.olrAggressiveMemory(app)
+    private val saver = if (steamSession) SessionPrefs.olrGraphicsMemory(app) else 0
+    val timeline = steamSession && (saver != 0 || SessionPrefs.olrTimeline(app))
     private val adviseFiles = steamSession && SessionPrefs.olrFileCacheAdvice(app)
     private val budgetBytes = SessionPrefs.olrBudget(app).toLong() * 1024 * 1024
     val fastMonitor = steamSession && (SessionPrefs.olrExtras(app) and SessionPrefs.OLR_FAST_MONITOR) != 0
     private var lastActionMs: Long? = null
     private var filesAdvised = false
 
-    val enabled = trimImages || adviseFiles
+    val enabled = trimImages || adviseFiles || saver != 0
 
-    fun sample(device: MemoryReadout.Device, previous: MemoryReadout.Device?, nowMs: Long, psiSome: Double?) {
-        if (!shouldTrim(device, previous, nowMs, lastActionMs, psiSome)) return
+    fun sample(
+        device: MemoryReadout.Device, previous: MemoryReadout.Device?, nowMs: Long,
+        psiSome: Double?, psiFull: Double?, gpuGrowthKb: Long?,
+    ) {
+        val trim = if (saver == 0) shouldTrim(device, previous, nowMs, lastActionMs, psiSome)
+        else OlrPressure.reclaim(
+            saver == 2, device.availableKb,
+            previous?.let { it.availableKb - device.availableKb } ?: 0,
+            previous?.let { it.swapFreeKb - device.swapFreeKb } ?: 0,
+            gpuGrowthKb, psiSome, psiFull, lastActionMs?.let { nowMs - it } ?: Long.MAX_VALUE,
+        )
+        if (!trim) return
         lastActionMs = nowMs
-        if (trimImages) {
+        if (trimImages || saver != 0) {
             trimLauncherImages(app, "pressure")
         }
         if (adviseFiles && !filesAdvised) {

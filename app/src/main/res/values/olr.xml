@@ -16,4 +16,9 @@
     <string name="olr_fast_monitor" translatable="false">Sample memory faster under pressure</string>
     <string name="olr_graphics" translatable="false">Disable HDR, frame generation and screen effects in Steam sessions</string>
     <string name="olr_file_budget" translatable="false">Image file advice limit per session</string>
+    <string name="olr_graphics_memory" translatable="false">Graphics memory profile</string>
+    <string name="olr_graphics_memory_hint" translatable="false">Controls launcher cache reclaim under pressure. Strong acts sooner. Applies to the next Steam session.</string>
+    <string name="olr_image_limit" translatable="false">Launcher image memory cache limit</string>
+    <string name="olr_image_limit_hint" translatable="false">Restart the app to apply. Active images may use additional memory.</string>
+    <string name="olr_timeline" translatable="false">Record a one-second memory timeline</string>
 </resources>
