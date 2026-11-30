@@ -1,6 +1,5 @@
 package com.droiddeck.launcher.session
 
-import coil.imageLoader
 import com.droiddeck.launcher.core.AddonPack
 import com.droiddeck.launcher.gpu.LinuxVulkanDriver
 import com.droiddeck.launcher.gpu.LinuxVulkanDriverManager
@@ -43,7 +42,6 @@ import com.droiddeck.launcher.core.SessionPart
 import com.droiddeck.launcher.core.FileUtils
 import com.droiddeck.launcher.core.HostProcess
 import com.droiddeck.launcher.frontend.GameLaunchLink
-import com.droiddeck.launcher.frontend.SteamAppInfo
 import com.droiddeck.launcher.input.FakeInputWriter
 import com.droiddeck.launcher.input.SteamControllerBle
 import com.droiddeck.launcher.runtime.BwrapSpawner
@@ -412,7 +410,6 @@ class SessionService : Service() {
             ?.trim()
             ?.takeIf(GameLaunchLink::validId)
             ?: steamUrlGameId
-        SessionState.onimushaLite = false
         SessionState.gameId = resolvedGameId
         SessionState.fpsLimit = SessionPrefs.savedFpsLimit(this, SessionPrefs.fpsLimitKey(SessionState.mode, resolvedGameId))
         SessionPrefs.setActiveScreenEffectsProfile(
@@ -503,20 +500,6 @@ class SessionService : Service() {
 
 
     private fun runSession(gen: Int) {
-        val lite = SessionState.mode == MODE_STEAM && SessionState.gameId?.toIntOrNull()?.let { appId ->
-            runCatching { SteamAppInfo.info(this, appId)?.name }
-                .getOrNull()?.equals("Onimusha: Way of the Sword", ignoreCase = true)
-        } == true
-        synchronized(stopLock) {
-            if (gen != sessionGen || SessionState.stopRequested || !SessionState.running) return
-            SessionState.onimushaLite = lite
-        }
-        if (lite) {
-            applicationContext.imageLoader.memoryCache?.clear()
-            SessionState.hdr = false
-            WaylandCompositor.nativeSetHdrRequest(WaylandCompositor.HDR_MODE_OFF, "OLR", false, false)
-            WaylandCompositor.nativeSetHdrOutput(false)
-        }
         SessionPrefs.ensurePowerVrAutoDriversAfterGpuQuery(this)
         if (!com.droiddeck.launcher.core.DeviceSupport.adreno()) {
             com.droiddeck.launcher.gpu.VulkanInfo.query()["api"]?.let { SessionPrefs.setHostVulkanApi(this, it) }
@@ -602,15 +585,10 @@ class SessionService : Service() {
         SessionArtifacts.finishAbandoned(this, beforeGuestStart = true)
         VacDiagnostics.arm(this)
         com.droiddeck.launcher.agent.AgentGuest.reset(this)
-        if (!lite) {
-            com.droiddeck.launcher.stores.gog.GogComet.begin()
-            com.droiddeck.launcher.stores.StoreLaunchRequests.start(this)
-        }
+        com.droiddeck.launcher.stores.gog.GogComet.begin()
+        com.droiddeck.launcher.stores.StoreLaunchRequests.start(this)
 
         val sessionDir = openSessionFolder()
-        if (lite) {
-            SessionEvents.record("olr.pre_launch", mapOf("availableMb" to MemoryReadout.availableMb()))
-        }
         try {
             SessionEvents.step("game-environment") {
                 com.droiddeck.launcher.runtime.BattleNet.ensureDefaults(this, SessionState.program)
@@ -652,7 +630,10 @@ class SessionService : Service() {
             abandonStart(gen, sessionDir)
             return
         }
-        if (steamHere && !lite) guest.add("DD_EPIC_APP_ID=" + com.droiddeck.launcher.stores.epic.EpicClient.shortcutAppId)
+        if (SessionState.mode == MODE_STEAM && SessionPrefs.olrSteamSoftware(this)) {
+            guest.add("DD_OLR_STEAM_SOFTWARE=1")
+        }
+        if (steamHere) guest.add("DD_EPIC_APP_ID=" + com.droiddeck.launcher.stores.epic.EpicClient.shortcutAppId)
         val fastPathAt = guest.size
 
         val pulse = SessionEvents.step("audio") { startAudio(guest, sessionDir, directAudioPack) }
@@ -660,7 +641,7 @@ class SessionService : Service() {
         if (VenusComponent.wanted(this)) {
             components.add(VenusComponent(File(sessionDir, "venus.log")).also { it.attach(this) })
         }
-        if (steamHere && !lite) {
+        if (steamHere) {
             val encoder = VideoEncodeBridge(File(filesDir, "venc/venc.sock"))
             encoder.attach(this)
             components.add(encoder)
@@ -684,8 +665,7 @@ class SessionService : Service() {
         if (SessionState.followScreen || size.first < size.second ||
             SessionPrefs.orientation(this) == android.content.pm.ActivityInfo.SCREEN_ORIENTATION_USER)
             guest.add("DD_FOLLOW_OUTPUT=1")
-        if (lite) guest.add("DD_ONIMUSHA_LITE=1")
-        if (SessionState.hdr && !lite) {
+        if (SessionState.hdr) {
             guest.add("DD_HDR=1")
             guest.add("DXVK_HDR=1")
             Log.i(TAG, "hdr: gamescope --hdr-enabled, DXVK_HDR=1")
@@ -710,27 +690,27 @@ class SessionService : Service() {
         }
         val noSteamGame = noSteamGame()
         if (noSteamGame) guest.add("DD_PIN_CORES=0")
-        if (!lite && (steamHere || SessionState.program == NoSteamLaunch.EPIC) && com.droiddeck.launcher.stores.epic.EpicClient.read(this).installed) {
+        if ((steamHere || SessionState.program == NoSteamLaunch.EPIC) && com.droiddeck.launcher.stores.epic.EpicClient.read(this).installed) {
             runCatching { SessionEvents.step("epic-library") { com.droiddeck.launcher.stores.epic.EpicClientLibrary.sync(this) } }
                 .onFailure { Log.w(TAG, "Epic library sync failed", it) }
             runCatching { SessionEvents.step("epic-install-dir") { com.droiddeck.launcher.stores.epic.EpicClient.prepareInstallDir(this) } }
                 .onFailure { Log.w(TAG, "Epic install directory setup failed", it) }
         }
-        if (!lite && (steamHere || noSteamGame)) {
+        if (steamHere || noSteamGame) {
             val listing = if (steamHere) SessionEvents.step("added-games-listing") { com.droiddeck.launcher.frontend.AddedGamesPublisher.sessionListing(this) } else {
                 val added = SessionEvents.step("added-games-scan") { com.droiddeck.launcher.frontend.AddedGames.scan(this) }
                 com.droiddeck.launcher.frontend.AddedGamesPublisher.log(added)
                 SessionEvents.step("added-games-listing") { com.droiddeck.launcher.frontend.AddedGames.writeListing(this, added) }
             }
             guest.add("DD_ADDED_GAMES=" + listing.path)
+            if (OfflineMode.active(this)) guest.add("DD_STEAM_OFFLINE=1")
             if (com.droiddeck.launcher.gpu.Lossless.owned(this)) guest.add("DD_LOSSLESS_OWNED=1")
         }
-        if ((steamHere || noSteamGame) && OfflineMode.active(this)) guest.add("DD_STEAM_OFFLINE=1")
         guest.add("DD_LAUNCH_DIR=" + sessionRoot.path)
         // Proton builds up to 11.12 report X11 text fields under this name.
         guest.add("BL_LAUNCH_DIR=" + sessionRoot.path)
         GameStorage.effective(this)?.let { guest.add("DD_LIBRARY_LABEL=" + it.label.replace('"', ' ')) }
-        if (SessionState.mode == MODE_STEAM && !lite && SessionState.steamUi == "desktop") guest.add("DD_STEAM_UI=desktop")
+        if (SessionState.mode == MODE_STEAM && SessionState.steamUi == "desktop") guest.add("DD_STEAM_UI=desktop")
         // Detailed graphics logs: per-game logs and the guest's Vulkan summary (a GPU that is not
         // an Adreno, or Setup's switch), and graphics-report.txt for every session.
         if (GraphicsReport.detailed(this)) guest.add("DD_GAME_LOGS=1")
@@ -1005,7 +985,7 @@ class SessionService : Service() {
         DeviceReport.write(this, File(sessionDir, "device.txt"), SessionState.mode)
         NetworkReport.write(this, File(sessionDir, "network.txt"))
         SessionLogCapture.start(File(sessionDir, "app.log"), SessionPaths.startedAt(sessionDir))
-        MemoryLog.start(sessionDir)
+        MemoryLog.start(this, sessionDir)
         return sessionDir
     }
 
@@ -1095,9 +1075,9 @@ class SessionService : Service() {
             guest.add("DD_OPEN_DRIVER=1")
             LinuxRuntime.gpuStandIn(this)?.takeIf { it == LinuxRuntime.MALI_DEVICE }?.let { guest.add("DD_DRM_STANDIN=$it") }
         }
-        val tuOverride = if (SessionState.onimushaLite) null else tuDebugOverride()
+        val tuOverride = tuDebugOverride()
         val tuDriver = sysmemDriver(linuxDriverId)
-        if (!venus && com.droiddeck.launcher.core.DeviceSupport.adreno()) (tuOverride ?: "sysmem".takeIf { tuDriver || (!SessionState.onimushaLite && SessionPrefs.tuSysmem(this)) })?.let { guest.add("TU_DEBUG=$it") }
+        if (!venus && com.droiddeck.launcher.core.DeviceSupport.adreno()) (tuOverride ?: "sysmem".takeIf { tuDriver || SessionPrefs.tuSysmem(this) })?.let { guest.add("TU_DEBUG=$it") }
         if (SessionPrefs.zinkLazy(this)) {
             guest.add("ZINK_DESCRIPTORS=lazy")
             guest.add("ZINK_DEBUG=compact")
@@ -2358,7 +2338,6 @@ class SessionService : Service() {
             if (relaunch) SessionState.confirmRelaunchStop()
             SessionEvents.record("guest.exited", mapOf("status" to status))
             SessionEvents.transition(SessionPhase.STOPPING, "session.stopping", mapOf("status" to status))
-            SessionState.onimushaLite = false
             SessionState.running = false
             val ended = SessionPaths.take()
             if (ended != null) SessionArtifacts.collectionStarted(ended)

@@ -745,6 +745,12 @@ private fun MemoryGroup(s: FrontEndState, a: FrontEndActions, host: MenuHost, on
             ),
             s.memoryHud, onPick = a.onMemoryHud,
         )
+        ToggleRow(host, "olr-steam-software", stringResource(R.string.olr_steam_software),
+            stringResource(R.string.olr_steam_software_hint), s.olrSteamSoftware, onChange = a.onOlrSteamSoftware)
+        ToggleRow(host, "olr-aggressive-memory", stringResource(R.string.olr_aggressive_memory),
+            stringResource(R.string.olr_aggressive_memory_hint), s.olrAggressiveMemory, onChange = a.onOlrAggressiveMemory)
+        ToggleRow(host, "olr-file-cache-advice", stringResource(R.string.olr_file_cache_advice),
+            stringResource(R.string.olr_file_cache_advice_hint), s.olrFileCacheAdvice, onChange = a.onOlrFileCacheAdvice)
         if (!s.adbPaired) ActionRow(
             stringResource(R.string.setup_adb_pair), stringResource(R.string.setup_adb_pair_hint),
             stringResource(R.string.setup_adb_pair_button), onPairWirelessDebugging,

@@ -6,7 +6,7 @@ DroidDeck 0.7.11 태그는 `c6169cba808d82f4d247b00bf01827506c1db54d`입니다. 
 
 OLR 소스는 이 저장소의 기존 main `a847ae5f39d9489fbd8cbeb3f6a2841c41819125`을 기준으로 합니다. DroidDeck은 GPL-3.0이며, 각 구성요소의 출처와 라이선스는 [README](../README.md#credits-and-licence)와 원본 [LICENSE](../LICENSE)에 있습니다.
 
-PR의 **Build OLR APK** 실행이 성공하면 해당 실행의 **Artifacts**에서 `Onimusha-Lite-Runtime-v0.1.0` ZIP을 내려받습니다. ZIP에는 APK, 패키지 정보, 서명 검증 출력과 SHA-256 목록이 포함됩니다. 워크플로는 릴리스 게시 없이 테스트 서명 APK를 업로드합니다.
+PR 또는 `olr-v0.1.0` 브랜치 푸시의 **Build OLR APK** 실행이 성공하면 해당 실행의 **Artifacts**에서 `Onimusha-Lite-Runtime-v0.1.0` ZIP을 내려받습니다. ZIP에는 APK, 패키지 정보, 서명 검증 출력과 SHA-256 목록이 포함됩니다. 워크플로는 릴리스 게시 없이 테스트 서명 APK를 업로드합니다.
 
 ## 설치와 복원
 
@@ -25,14 +25,27 @@ PR의 **Build OLR APK** 실행이 성공하면 해당 실행의 **Artifacts**에
 
 기존 설치가 Android 앱 전용 경로에 있으면 OLR에서 바로 접근할 수 없습니다. 두 앱이 접근할 수 있는 공유 폴더에 기존 Steam 라이브러리가 있는 경우에는 기존 **Steam Libraries** 폴더 등록 경로로 해당 라이브러리를 찾을 수 있습니다. 먼저 Steam Storage 화면에서 인식을 확인하고 한 번에 한 클라이언트만 사용하세요. Steam은 앱 매니페스트와 게임 파일을 업데이트할 수 있습니다. 보조 라이브러리의 앱별 `compatdata`·`shadercache` 분리는 [SecondaryLibrary](../app/src/main/java/com/droiddeck/launcher/session/SecondaryLibrary.kt) 구현을 따릅니다. 공식 앱 전용 파일의 자동 이전은 제공하지 않습니다.
 
-## 경량 세션과 메모리 비교
+## 메모리 옵션과 롤백
 
-Steam 로그인 및 설치를 마친 후 Steam 세션을 종료합니다. OLR 라이브러리에서 **Onimusha: Way of the Sword**를 직접 시작하면 새 Steam 세션 시작 시 로컬 Steam 메타데이터의 게임 제목을 확인합니다. 이미 실행 중인 Steam 세션 안에서 시작하는 경우 해당 세션의 기존 구성으로 실행됩니다.
+**Setup → Background apps**에서 옵션을 각각 켜고 새 Steam 세션을 시작합니다. 세 옵션의 기본값은 OFF입니다. OFF로 되돌리고 Steam 세션을 재시작하면 기존 동작을 복원합니다. Steam 클라이언트와 WebHelper를 유지하며 Gamescope zero-copy, 해상도, HDR, 프레임 생성, Turnip sysmem과 드라이버는 기존 선택을 따릅니다.
 
-경량 세션의 Gamescope 게임 표면은 960×540입니다. 세션에서 `VKD3D_CONFIG=nodxr`를 설정하고, 호환성 때문에 강제되는 드라이버를 제외하면 Turnip sysmem 설정을 적용하지 않습니다. Steam 인증 및 WebHelper를 유지하면서 CEF의 GPU 합성을 끕니다. 런처 이미지의 메모리 캐시를 비우고, 세션용 스토어 요청 감시·Epic 준비·Steam 캡처 인코더·Decky·프레임 생성·Gamescope HDR 시작을 생략합니다. Proton 11-14.1, VKD3D 3.2.0과 DD-Turnip-Onimusha 선택은 설치된 사용자 구성에 따릅니다.
+| 옵션 | 활성 상태에서 달라지는 동작 |
+| --- | --- |
+| Steam software web compositing | 기존 Steam 시작 경로에서 CEF GPU 렌더링과 합성을 끕니다. CPU 메모리로 비용이 이동할 수 있으므로 GPU와 WebHelper PSS를 같이 비교합니다. |
+| Aggressive Low Memory Mode (12 GB) | 커널 `MemTotal`이 10–13 GiB인 기기에서 가용 RAM을 약 2초 간격으로 봅니다. 가용 RAM이 1152 MiB 이하이거나, 1536 MiB 이하에서 직전 샘플 대비 128 MiB 이상 줄면 런처 이미지 메모리 캐시를 비웁니다. 재실행 간격은 최소 60초입니다. |
+| Experimental image file cache advice | 동일한 압박 기준으로 세션당 한 번, 앱 전용 이미지 디스크 캐시의 데이터 파일에 `POSIX_FADV_DONTNEED`를 요청합니다. 읽기 전용 FD를 사용하고, 심볼릭 링크·하드링크·일반 파일 외 항목을 제외합니다. 개별 파일 16 MiB, 세션 전체 64 MiB로 범위를 제한합니다. |
 
-세션 로그 디렉터리의 `olr-memory.tsv`는 약 5초마다 RAM 가용량, 스왑 사용량, 직전 표본 대비 변화, 읽을 수 있는 커널 메모리 PSI 및 KGSL GPU 할당량을 기록합니다. Steam, WebHelper, Wine, FEX, Gamescope와 런처는 접근 가능한 자식 PID를 이름과 Wine 환경으로 분류합니다. 수치는 익명·공유 메모리 RSS 합계입니다. 공유 페이지는 중복 집계될 수 있고, 이름이 바뀐 FEX/Wine 실행은 다른 그룹으로 나타날 수 있습니다. KGSL 값은 기기 전체이며 누락된 수치는 빈 칸입니다. `events.jsonl`에는 경량 세션의 게스트 시작 전 또는 이미 실행 중인 Steam에 게임 실행을 요청하는 시점의 가용 RAM이 기록됩니다.
+기존 DroidDeck의 **Clear cached apps**와 **Background app limit**는 사용자가 켰을 때 시작 시 Android 백그라운드 앱에 적용됩니다. `SessionSuspendController`의 zram page-out은 세션 일시정지 시 동작하며, 재개 시 스왑을 다시 읽기 전에 현재 가용 RAM과 예상 복귀 후 여유를 검사합니다. 기존 정책은 유지하고 새 회수는 일시정지 중과 종료 요청 후에는 건너뜁니다. 커널에 성공한 파일 캐시 요청 바이트와 런처 이미지 캐시 바이트는 `app.log`에서 별도 항목으로 기록합니다. 실제 회수량은 요청 성공 바이트로 계산할 수 없습니다.
 
-동일한 게임 빌드, 드라이버, Proton, RAM Plus 상태에서 로고, 언어 선택, 초기 설정 저장, 메뉴 진입 도달 시점을 앱 로그와 맞춰 비교하세요. 기존 Memory HUD, 세션 종료 로그 수집과 suspend/zram 정책은 유지합니다.
+## 실측과 비교 방법
 
-`POSIX_FADV_DONTNEED`는 파일 디스크립터로 접근 가능한 범위의 페이지 캐시에 대한 힌트입니다. Wine의 익명 메모리와 GPU 할당량에는 적용되지 않으며, 게임이 곧 다시 읽는 파일을 회수하면 로딩 중 I/O가 늘어날 수 있습니다. Galaxy S24 Ultra에서 대상 파일과 로딩 영향을 검증하기 전까지 이 기능은 구현 범위에서 제외했습니다.
+`olr-memory-v2.tsv`는 약 6초 간격으로 시스템 RAM·스왑·파일 캐시·PSI, KGSL의 기기 전체 GPU 할당량과 직전 표본 대비 변화, 프로세스 그룹별 RSS·PSS·SwapPss를 기록합니다. PSS의 anon/file/shmem 분류가 제공되는 기기에서는 해당 필드도 기록합니다. 값마다 관측 PID 수를 남기며, `smaps_rollup`을 읽지 못한 프로세스는 가능한 경우 `status`의 RSS만 포함합니다. 미관측 값은 빈 칸이며 시스템 총량, RSS, PSS, SwapPss, KGSL은 서로 합산하지 않습니다. 프로세스 그룹은 Android에서 보이는 자식 PID와 이름을 기반으로 하므로 이름이 바뀐 FEX 실행이나 목록에서 벗어난 PID는 일부 빠질 수 있습니다.
+
+관측된 종료 직전 가용 RAM은 895 MB, 스왑 사용량은 7726 MB, RAM 사용률은 91.9%였습니다. GPU 값은 3905 MB로, 직전 10초 동안 약 930 MB 늘었습니다. 앱 보고값 162 MB만으로 전체 프로세스 PSS나 이 GPU 증가분을 설명할 수 없습니다. KGSL 총량으로는 증가 원인을 Vulkan 이미지, 셰이더 컴파일 또는 특정 프로세스에 귀속할 수 없습니다. FEX JIT와 Wine 힙도 anon PSS만으로 각각의 바이트를 분리할 수 없습니다.
+
+1. 같은 Steam 빌드·저장 지점·드라이버·해상도·RAM Plus에서 모든 옵션을 끈 기준 실행을 기록합니다. 기존 셰이더 캐시를 유지하고 실행별 캐시 상태를 기록합니다.
+2. 옵션을 한 번에 하나씩 바꾸고 캡콤 로고, 언어 선택, 초기 설정 저장, 메뉴 진입 시점을 `events.jsonl` 및 `session.log`와 맞춥니다. 파일 캐시 비교에는 로딩 시간과 시스템 `Cached`도 포함합니다.
+3. 동일 조건에서 Glibc와 Bionic을 번갈아 선택하고 빌드 식별자를 기록합니다. Wine/FEX PSS 변화를 먼저 비교하고, JIT·힙 귀속은 기기에서 접근 가능한 매핑 정보 또는 구성요소 자체 통계로 확인합니다.
+4. GPU 급증 구간은 기기 전체 KGSL 추세를 먼저 재현합니다. 기기가 제공하는 경우 프로세스별 GPU 카운터와 Vulkan 리소스 생성·해제 시점을 비교합니다. 프로파일링 결과가 나오기 전까지 그래픽 드라이버 선택과 zero-copy 동작을 그대로 둡니다.
+
+클라우드 Linux의 비루팅 UID 1000에서 8 MiB 시험 파일에 동일한 네이티브 함수를 적용했습니다. `mincore` 상주 페이지가 2048개에서 0개로 줄었고 파일 SHA-256은 동일했습니다. 이 결과는 호스트의 파일 페이지 캐시에 대한 검증입니다. Galaxy S24 Ultra에서의 커널 동작, 프로세스 메모리와 로딩 영향은 기기에서 검증해야 합니다.

@@ -3,7 +3,7 @@ run-name: ${{ github.event_name == 'pull_request' && format('building pr {0} on 
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, olr-v0.1.0 ]
     paths-ignore:
       - '**/*.md'
       - 'LICENSE'
@@ -847,6 +847,7 @@ jobs:
           badging=$("$tools/aapt" dump badging "$apk")
           grep -q "^package: name='com.droiddeck.launcher.olr' versionCode='1' versionName='0.1.0'" <<< "$badging"
           grep -Fxq "Signer #1 certificate SHA-256 digest: a40da80a59d170caa950cf15c18c454d47a39b26989d8b640ecd745ba71bf5dc" /tmp/sig.txt
+          grep -Fxq "native-code: 'arm64-v8a'" <<< "$badging"
           mkdir -p olr-artifact
           cp "$apk" olr-artifact/Onimusha-Lite-Runtime-v0.1.0.apk
           cp /tmp/sig.txt olr-artifact/signature.txt

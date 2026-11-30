@@ -509,11 +509,7 @@ if [ -z "${DD_INSIDE:-}" ]; then
   height=${DD_HEIGHT:-720}
   nested=$width
   nested_h=$height
-  if [ "$mode" = steam ] && [ "${DD_ONIMUSHA_LITE:-0}" = 1 ]; then
-    nested=960
-    nested_h=540
-    game_size=1
-  elif [ "${DD_FOLLOW_OUTPUT:-0}" = 1 ]; then
+  if [ "${DD_FOLLOW_OUTPUT:-0}" = 1 ]; then
     echo "== gamescope: the output follows the screen (${width}x${height} to start)"
   elif [ "$mode" = steam ] && [ "${DD_GAMESCOPE_STRETCH_16X9:-0}" = 1 ]; then
     wide=$(( (height * 16 + 4) / 9 / 2 * 2 ))
@@ -1457,7 +1453,7 @@ case $mode in
     fi
     _dd_cef=(-cef-force-gpu "${dd_steam_presentation[@]}" -cef-use-gl=angle "-cef-use-angle=$dd_steam_angle")
     decky_loader=$HOME/homebrew/services/PluginLoader
-    if [ "${DD_ONIMUSHA_LITE:-0}" != 1 ] && [ -f "$HOME/.droiddeck-decky-enabled" ] && [ -x "$decky_loader" ]; then
+    if [ -f "$HOME/.droiddeck-decky-enabled" ] && [ -x "$decky_loader" ]; then
       decky_arch=$(cat "$HOME/homebrew/services/.droiddeck-decky-arch" 2>/dev/null || echo unknown)
       if [ "$decky_arch" = arm64 ] || { [ "$decky_arch" = x86_64 ] && /usr/local/bin/droiddeck-fex prepare >/dev/null; }; then
         (
@@ -1540,10 +1536,9 @@ case $mode in
       export DD_WEBHELPER_ARGS
       echo "== steam: web helper process layout: $DD_WEBHELPER_ARGS (Mali bridge)"
     fi
-    if [ "${DD_ONIMUSHA_LITE:-0}" = 1 ]; then
+    if [ "${DD_OLR_STEAM_SOFTWARE:-0}" = 1 ]; then
       _dd_cef=(-cef-disable-gpu -cef-disable-gpu-compositing)
-      export VKD3D_CONFIG=nodxr
-      echo "== OLR: 960x540 game surface, Steam web compositing in software"
+      echo "== OLR: Steam uses software web compositing"
     fi
     if [ "${DD_STEAM_UI:-}" != desktop ]; then
       if [ "$steam_x64" = 0 ] || [ "${DD_X64_DECK:-1}" != 0 ]; then
