@@ -753,6 +753,28 @@ jobs:
         with:
           path: ../robolectric-jars
           key: robolectric-android-all-v2-${{ steps.robolectric.outputs.version }}
+      - name: Prepare Robolectric Android SDK test dependencies
+        if: steps.robolectric.outputs.version == '4.16.1'
+        run: |
+          set -euo pipefail
+          artifact=android-all-instrumented
+          m2="$HOME/.m2/repository/org/robolectric/$artifact"
+          # SDKs selected by the test suite and the newest SDK used for app resources.
+          for version in 8.0.0_r4-robolectric-r1-i7 9-robolectric-4913185-2-i7 \
+              10-robolectric-5803371-i7 11-robolectric-6757853-i7 12-robolectric-7732740-i7 \
+              13-robolectric-9030017-i7 14-robolectric-10818077-i7 16-robolectric-13921718-i7; do
+            dest="$m2/$version"
+            file="$artifact-$version.jar"
+            if [[ -s "$dest/$file" ]]; then continue; fi
+            mkdir -p "$dest"
+            url="https://repo.maven.apache.org/maven2/org/robolectric/$artifact/$version/$file"
+            expected=$(curl -fsSL --retry 5 --retry-connrefused --max-time 60 "$url.sha512")
+            [[ "$expected" =~ ^[[:xdigit:]]{128}$ ]]
+            curl -fsSL --retry 5 --retry-connrefused --max-time 180 "$url" -o "$dest/$file.part"
+            printf '%s  %s\n' "$expected" "$dest/$file.part" | sha512sum --check --status
+            mv "$dest/$file.part" "$dest/$file"
+          done
+
       - name: Scan the unsigned APK with a pinned ClamAV image
         run: |
           set -euo pipefail
@@ -787,9 +809,12 @@ jobs:
 
           for path in Path("app/build/test-results/testReleaseUnitTest").glob("TEST-*.xml"):
               for case in ET.parse(path).iter("testcase"):
-                  if case.find("failure") is not None or case.find("error") is not None:
+                  for result in case:
+                      if result.tag not in ("failure", "error"):
+                          continue
                       label = (case.get("classname", "") + "." + case.get("name", "")).replace("\n", " ")
-                      print("::error::Android unit test failed: " + label)
+                      kind = result.get("type", "").replace("\n", " ")
+                      print(f"::error::Android unit test failed: {label} ({kind})")
           PYTHON
 
       - name: Upload unit test diagnostics
