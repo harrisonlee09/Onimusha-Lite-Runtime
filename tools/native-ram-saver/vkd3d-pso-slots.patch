@@ -1,0 +1,147 @@
+diff --git a/libs/vkd3d/state.c b/libs/vkd3d/state.c
+index 8a552e22..f3a243ad 100644
+--- a/libs/vkd3d/state.c
++++ b/libs/vkd3d/state.c
+@@ -25,6 +25,69 @@
+ #include "vkd3d_timestamp_profiler.h"
+ #include <stdio.h>
+ 
++static pthread_once_t olr_pso_once = PTHREAD_ONCE_INIT;
++static pthread_mutex_t olr_pso_mutex = PTHREAD_MUTEX_INITIALIZER;
++static pthread_cond_t olr_pso_cond;
++static unsigned int olr_pso_limit;
++static unsigned int olr_pso_active;
++
++static void olr_pso_init(void)
++{
++    char value[16];
++    if (vkd3d_get_env_var("OLR_VKD3D_PSO_SLOTS", value, sizeof(value)) &&
++            (!strcmp(value, "1") || !strcmp(value, "2") || !strcmp(value, "4")) && !pthread_cond_init(&olr_pso_cond, NULL))
++    {
++        olr_pso_limit = value[0] - '0';
++        INFO("OLR graphics/compute pipeline creation cap: %u.\n", olr_pso_limit);
++    }
++}
++
++static void olr_pso_enter(void)
++{
++    pthread_once(&olr_pso_once, olr_pso_init);
++    if (!olr_pso_limit)
++        return;
++
++    pthread_mutex_lock(&olr_pso_mutex);
++    while (olr_pso_active >= olr_pso_limit)
++        pthread_cond_wait(&olr_pso_cond, &olr_pso_mutex);
++    ++olr_pso_active;
++    pthread_mutex_unlock(&olr_pso_mutex);
++}
++
++static void olr_pso_leave(void)
++{
++    if (!olr_pso_limit)
++        return;
++
++    pthread_mutex_lock(&olr_pso_mutex);
++    --olr_pso_active;
++    pthread_cond_signal(&olr_pso_cond);
++    pthread_mutex_unlock(&olr_pso_mutex);
++}
++
++static VkResult olr_create_graphics_pipelines(PFN_vkCreateGraphicsPipelines create,
++        VkDevice device, VkPipelineCache cache, uint32_t count,
++        const VkGraphicsPipelineCreateInfo *info, const VkAllocationCallbacks *callbacks, VkPipeline *pipelines)
++{
++    VkResult vr;
++    olr_pso_enter();
++    vr = create(device, cache, count, info, callbacks, pipelines);
++    olr_pso_leave();
++    return vr;
++}
++
++static VkResult olr_create_compute_pipelines(PFN_vkCreateComputePipelines create,
++        VkDevice device, VkPipelineCache cache, uint32_t count,
++        const VkComputePipelineCreateInfo *info, const VkAllocationCallbacks *callbacks, VkPipeline *pipelines)
++{
++    VkResult vr;
++    olr_pso_enter();
++    vr = create(device, cache, count, info, callbacks, pipelines);
++    olr_pso_leave();
++    return vr;
++}
++
+ /* ID3D12RootSignature */
+ static HRESULT STDMETHODCALLTYPE d3d12_root_signature_QueryInterface(ID3D12RootSignature *iface,
+         REFIID riid, void **object)
+@@ -3578,8 +3641,8 @@ static HRESULT vkd3d_create_compute_pipeline(struct d3d12_pipeline_state *state,
+     if (flags2.flags)
+         vk_prepend_struct(&pipeline_info, &flags2);
+ 
+-    vr = VK_CALL(vkCreateComputePipelines(device->vk_device,
+-            vk_cache, 1, &pipeline_info, NULL, &state->compute.vk_pipeline));
++    vr = olr_create_compute_pipelines(vk_procs->vkCreateComputePipelines, device->vk_device,
++            vk_cache, 1, &pipeline_info, NULL, &state->compute.vk_pipeline);
+ 
+     if (vkd3d_queue_timeline_trace_cookie_is_valid(cookie))
+     {
+@@ -3636,8 +3699,8 @@ static HRESULT vkd3d_create_compute_pipeline(struct d3d12_pipeline_state *state,
+ 
+         cookie = vkd3d_queue_timeline_trace_register_pso_compile(&device->queue_timeline_trace);
+ 
+-        vr = VK_CALL(vkCreateComputePipelines(device->vk_device,
+-                vk_cache, 1, &pipeline_info, NULL, &state->compute.vk_pipeline));
++        vr = olr_create_compute_pipelines(vk_procs->vkCreateComputePipelines, device->vk_device,
++                vk_cache, 1, &pipeline_info, NULL, &state->compute.vk_pipeline);
+ 
+         if (vkd3d_queue_timeline_trace_cookie_is_valid(cookie))
+         {
+@@ -4532,8 +4595,8 @@ VkPipeline vkd3d_vertex_input_pipeline_create(struct d3d12_device *device,
+     else if (d3d12_device_uses_descriptor_buffers(device))
+         flags2.flags |= VK_PIPELINE_CREATE_2_DESCRIPTOR_BUFFER_BIT_EXT;
+ 
+-    if ((vr = VK_CALL(vkCreateGraphicsPipelines(device->vk_device,
+-            VK_NULL_HANDLE, 1, &create_info, NULL, &vk_pipeline))))
++    if ((vr = olr_create_graphics_pipelines(vk_procs->vkCreateGraphicsPipelines, device->vk_device,
++            VK_NULL_HANDLE, 1, &create_info, NULL, &vk_pipeline)))
+     {
+         ERR("Failed to create vertex input pipeline, vr %d.\n", vr);
+         return VK_NULL_HANDLE;
+@@ -4691,8 +4754,8 @@ VkPipeline vkd3d_fragment_output_pipeline_create(struct d3d12_device *device,
+     else if (d3d12_device_uses_descriptor_buffers(device))
+         flags2.flags |= VK_PIPELINE_CREATE_2_DESCRIPTOR_BUFFER_BIT_EXT;
+ 
+-    if ((vr = VK_CALL(vkCreateGraphicsPipelines(device->vk_device,
+-            VK_NULL_HANDLE, 1, &create_info, NULL, &vk_pipeline))))
++    if ((vr = olr_create_graphics_pipelines(vk_procs->vkCreateGraphicsPipelines, device->vk_device,
++            VK_NULL_HANDLE, 1, &create_info, NULL, &vk_pipeline)))
+     {
+         ERR("Failed to create fragment output pipeline, vr %d.\n", vr);
+         return VK_NULL_HANDLE;
+@@ -6753,8 +6816,8 @@ static VkResult d3d12_pipeline_state_link_pipeline_variant(struct d3d12_pipeline
+     if (flags2.flags)
+         vk_prepend_struct(&create_info, &flags2);
+ 
+-    vr = VK_CALL(vkCreateGraphicsPipelines(state->device->vk_device,
+-            vk_cache, 1, &create_info, NULL, vk_pipeline));
++    vr = olr_create_graphics_pipelines(vk_procs->vkCreateGraphicsPipelines, state->device->vk_device,
++            vk_cache, 1, &create_info, NULL, vk_pipeline);
+ 
+     if (vkd3d_queue_timeline_trace_cookie_is_valid(cookie))
+     {
+@@ -6964,7 +7027,7 @@ VkPipeline d3d12_pipeline_state_create_pipeline_variant(struct d3d12_pipeline_st
+     if (flags2.flags)
+         vk_prepend_struct(&pipeline_desc, &flags2);
+ 
+-    vr = VK_CALL(vkCreateGraphicsPipelines(device->vk_device, vk_cache, 1, &pipeline_desc, NULL, &vk_pipeline));
++    vr = olr_create_graphics_pipelines(vk_procs->vkCreateGraphicsPipelines, device->vk_device, vk_cache, 1, &pipeline_desc, NULL, &vk_pipeline);
+ 
+     if (vkd3d_queue_timeline_trace_cookie_is_valid(cookie))
+     {
+@@ -7014,7 +7077,7 @@ VkPipeline d3d12_pipeline_state_create_pipeline_variant(struct d3d12_pipeline_st
+         pipeline_desc.pStages = state->graphics.stages;
+ 
+         cookie = vkd3d_queue_timeline_trace_register_pso_compile(&device->queue_timeline_trace);
+-        vr = VK_CALL(vkCreateGraphicsPipelines(device->vk_device, vk_cache, 1, &pipeline_desc, NULL, &vk_pipeline));
++        vr = olr_create_graphics_pipelines(vk_procs->vkCreateGraphicsPipelines, device->vk_device, vk_cache, 1, &pipeline_desc, NULL, &vk_pipeline);
+ 
+         if (vkd3d_queue_timeline_trace_cookie_is_valid(cookie))
+         {
