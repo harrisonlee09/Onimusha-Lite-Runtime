@@ -1,0 +1,132 @@
+name: OLR Native VKD3D ARM64X
+run-name: Native VKD3D ARM64X on ${{ github.sha }}
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [olr-native-vkd3d]
+    paths:
+      - '.github/workflows/native-vkd3d.yml'
+      - 'artifacts/native-vkd3d/**'
+      - 'tools/native-ram-saver/**'
+      - 'docs/olr-native-ram-saver.md'
+
+permissions:
+  contents: read
+
+jobs:
+  verify-and-publish:
+    if: github.ref == 'refs/heads/olr-native-vkd3d'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Verify and stage original artifacts
+        run: |
+          set -euo pipefail
+          mkdir out
+          cp artifacts/native-vkd3d/* out/
+          cp docs/olr-native-ram-saver.md out/INSTALL-AND-ROLLBACK.md
+          cd out
+          sha256sum --strict --check OLR-VKD3D-SHA256SUMS
+          unzip -tq OLR-VKD3D-Experimental-71cae091-ARM64X.zip
+          mkdir "$RUNNER_TEMP/original" "$RUNNER_TEMP/vkd3d"
+          unzip -q OLR-VKD3D-Experimental-71cae091-ARM64X.zip -d "$RUNNER_TEMP/original"
+          tar -xzf OLR-VKD3D-71cae091-source.tar.gz -C "$RUNNER_TEMP/vkd3d"
+          cd "$RUNNER_TEMP/original"
+          sha256sum --strict --check SHA256SUMS
+
+      - name: Prepare pinned ARM64X build tools
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 4 https://github.com/mstorsjo/llvm-mingw/releases/download/20261117/llvm-mingw-20261117-ucrt-ubuntu-22.04-x86_64.tar.xz -o mingw.tar.xz
+          curl -fsSL --retry 4 'https://deb.debian.org/debian/pool/main/g/glslang/glslang-tools_15.1.0+1.4.309.0-1_amd64.deb' -o glslang.deb
+          sha256sum --strict --check <<'SUMS'
+          e7a15a49a2ea95e9f3d8a9d0cfabe5052a4b10fb4777cc54de5a8c27b64bb701  mingw.tar.xz
+          c3025c4af63244296bc9d466746763c809d3f3f126408fc2c7b07070886a7759  glslang.deb
+          SUMS
+          tar -xf mingw.tar.xz
+          dpkg-deb -x glslang.deb glslang
+          python3 -m venv native-venv
+          native-venv/bin/python -m pip install meson==1.12.1 ninja==1.13.2
+          printf '%s\n' "$RUNNER_TEMP/llvm-mingw-20261117-ucrt-ubuntu-22.04-x86_64/bin" \
+            "$RUNNER_TEMP/glslang/usr/bin" "$RUNNER_TEMP/native-venv/bin" >> "$GITHUB_PATH"
+
+      - name: Rebuild experimental DLLs and test the gate
+        run: |
+          set -euo pipefail
+          source_dir="$RUNNER_TEMP/vkd3d"
+          git -C "$source_dir" apply --reverse --check "$GITHUB_WORKSPACE/tools/native-ram-saver/vkd3d-pso-slots.patch"
+          python3 tools/native-ram-saver/test-pso-slots.py "$source_dir/libs/vkd3d/state.c"
+          cd "$source_dir"
+          meson setup "$RUNNER_TEMP/build" --cross-file build-arm64x.txt --buildtype release -Denable_trace=true
+          meson compile -C "$RUNNER_TEMP/build" -j 4
+
+      - name: Verify ARM64X and compare DLL import and export tables
+        run: |
+          set -euo pipefail
+          for name in d3d12 d3d12core; do
+            for variant in baseline experimental rebuilt; do
+              case "$variant" in
+                rebuilt) dll="$RUNNER_TEMP/build/libs/$name/$name.dll" ;;
+                *) dll="$RUNNER_TEMP/original/$variant/$name.dll" ;;
+              esac
+              report="out/$variant-$name-pe.txt"
+              llvm-readobj --file-headers --coff-load-config --coff-imports --coff-exports "$dll" > "$report"
+              grep -Fq 'Machine: IMAGE_FILE_MACHINE_ARM64X' "$report"
+              grep -Fq 'Machine: IMAGE_FILE_MACHINE_ARM64EC' "$report"
+              grep -Fq 'CHPEMetadata [' "$report"
+              awk '/^Import \{|^Export \{/ { table=1 } /^}/ { table=0 } table && /Name:|Ordinal:|Symbol:/ { print }' \
+                "$report" > "$RUNNER_TEMP/$variant-$name-abi.txt"
+              test -s "$RUNNER_TEMP/$variant-$name-abi.txt"
+            done
+            diff -u "$RUNNER_TEMP/baseline-$name-abi.txt" "$RUNNER_TEMP/experimental-$name-abi.txt"
+            diff -u "$RUNNER_TEMP/experimental-$name-abi.txt" "$RUNNER_TEMP/rebuilt-$name-abi.txt"
+          done
+          llvm-strings "$RUNNER_TEMP/original/experimental/d3d12core.dll" > "$RUNNER_TEMP/core-strings.txt"
+          grep -Fq 'OLR graphics/compute pipeline creation cap:' "$RUNNER_TEMP/core-strings.txt"
+
+      - name: ClamAV scan original archives and all original and rebuilt DLLs
+        run: |
+          set -euo pipefail
+          image=clamav/clamav@sha256:55e069d518bf0306ed598f1b8a3c686ec48dfa58361af2515ecc95df1ae0e9a8
+          docker pull "$image"
+          {
+            echo "Scanner image: $image"
+            docker run --rm --network none --entrypoint clamscan "$image" --version
+            docker run --rm --network none --entrypoint clamscan \
+              -v "$PWD/out:/packages:ro" \
+              -v "$RUNNER_TEMP/original:/original:ro" \
+              -v "$RUNNER_TEMP/build/libs:/rebuilt:ro" \
+              "$image" --recursive --infected --alert-exceeds-max=yes --fail-if-cvd-older-than=7 \
+              --max-filesize=512M --max-scansize=1024M /packages /original /rebuilt
+          } | tee out/ClamAV.txt
+
+      - name: Publish and verify file checksums
+        run: |
+          set -euo pipefail
+          cd out
+          sha256sum OLR-VKD3D-Experimental-71cae091-ARM64X.zip OLR-VKD3D-71cae091-source.tar.gz > regenerated.sha256
+          diff -u OLR-VKD3D-SHA256SUMS regenerated.sha256
+          mv regenerated.sha256 OLR-VKD3D-SHA256SUMS
+          sha256sum --strict --check OLR-VKD3D-SHA256SUMS
+          sha256sum INSTALL-AND-ROLLBACK.md ClamAV.txt ./*-pe.txt > verification-SHA256SUMS
+          sha256sum --strict --check verification-SHA256SUMS
+
+      - uses: actions/upload-artifact@v4
+        id: upload
+        with:
+          name: OLR-VKD3D-Experimental-71cae091-ARM64X
+          path: out/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
+
+      - name: Record download URL
+        env:
+          ARTIFACT_URL: ${{ steps.upload.outputs.artifact-url }}
+        run: printf '[Download verified native artifact](%s)\n' "$ARTIFACT_URL" >> "$GITHUB_STEP_SUMMARY"
