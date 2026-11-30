@@ -810,15 +810,34 @@ jobs:
         run: |
           set -euo pipefail
           apk=app/build/outputs/apk/release/app-release.apk
-          tools=$(dirname "$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)")
-          badging=$("$tools/aapt" dump badging "$apk")
-          grep -q "^package: name='com.droiddeck.launcher.olr' versionCode='1' versionName='0.1.0'" <<< "$badging"
-          grep -Fxq "Signer #1 certificate SHA-256 digest: a40da80a59d170caa950cf15c18c454d47a39b26989d8b640ecd745ba71bf5dc" /tmp/sig.txt
-          grep -Fxq "native-code: 'arm64-v8a'" <<< "$badging"
+          aapt2=$(find "$ANDROID_HOME/build-tools" -name aapt2 | sort -V | tail -1)
+          badging=$("$aapt2" dump badging "$apk")
+          package=$(sed -n '/^package:/p' <<< "$badging")
+          echo "$package"
+          [[ "$package" == *"name='com.droiddeck.launcher.olr'"* &&
+             "$package" == *"versionCode='1'"* && "$package" == *"versionName='0.1.0'"* ]] ||
+            { echo "::error::Unexpected APK identity: $package"; exit 1; }
+
+          digest=$(awk '/^Signer #1 certificate SHA-256 digest:/ {print tolower($NF)}' /tmp/sig.txt)
+          [[ "$digest" == a40da80a59d170caa950cf15c18c454d47a39b26989d8b640ecd745ba71bf5dc ]] ||
+            { echo "::error::Unexpected APK certificate SHA-256: $digest"; exit 1; }
+
+          python3 - "$apk" <<'PYTHON'
+          import sys
+          from zipfile import ZipFile
+
+          with ZipFile(sys.argv[1]) as apk:
+              entries = set(apk.namelist())
+          abis = {entry.split("/")[1] for entry in entries if entry.startswith("lib/") and entry.endswith(".so")}
+          if abis != {"arm64-v8a"} or "lib/arm64-v8a/libolr_reclaim.so" not in entries:
+              sys.exit(f"Unexpected native libraries: ABIs {sorted(abis)}, OLR module required")
+          print("Verified APK ABI: arm64-v8a")
+          PYTHON
+
           mkdir -p olr-artifact
           cp "$apk" olr-artifact/Onimusha-Lite-Runtime-v0.1.0.apk
           cp /tmp/sig.txt olr-artifact/signature.txt
-          sed -n '/^package:/p; /^native-code:/p' <<< "$badging" > olr-artifact/package.txt
+          printf '%s\n' "$package" "native-code: 'arm64-v8a'" > olr-artifact/package.txt
           (cd olr-artifact && sha256sum ./*.apk > SHA256SUMS)
 
       - uses: actions/upload-artifact@v4
