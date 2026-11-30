@@ -282,9 +282,10 @@ class AppUpdatesTest {
 
     @Test
     fun publishedCatalogRejectsAnotherSigner() {
+        val wrongSigner = if (BuildConfig.RELEASE_SIGNER == "0".repeat(64)) "1".repeat(64) else "0".repeat(64)
         try {
             AppUpdates.readPublishedCatalog(
-                publishedCatalog("0".repeat(64)),
+                publishedCatalog(wrongSigner),
                 "com.droiddeck.launcher",
                 123L,
             )

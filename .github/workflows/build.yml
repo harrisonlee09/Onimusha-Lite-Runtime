@@ -753,6 +753,20 @@ jobs:
         with:
           path: ../robolectric-jars
           key: robolectric-android-all-v2-${{ steps.robolectric.outputs.version }}
+      - name: Scan the unsigned APK with a pinned ClamAV image
+        run: |
+          set -euo pipefail
+          image=clamav/clamav@sha256:55e069d518bf0306ed598f1b8a3c686ec48dfa58361af2515ecc95df1ae0e9a8
+          docker pull "$image"
+          {
+            echo "Scanner image: $image"
+            docker run --rm --network none --entrypoint clamscan "$image" --version
+            docker run --rm --network none --entrypoint clamscan \
+              --mount "type=bind,src=$PWD/app/build/outputs/apk/release,dst=/inputs,readonly" \
+              "$image" --infected --alert-exceeds-max=yes --fail-if-cvd-older-than=7 \
+              --max-filesize=512M --max-scansize=1024M /inputs/app-release-unsigned.apk
+          } | tee app/build/outputs/apk/release/antivirus.txt
+
       - name: Unit tests
         id: unit-tests
         env:
@@ -763,6 +777,20 @@ jobs:
           set -o pipefail
           mkdir -p app/build
           ./gradlew testReleaseUnitTest --console=plain --info --stacktrace -Drobolectric.logging=stderr -PndkVersion="$NDK_VERSION" 2>&1 | tee app/build/unit-tests.log
+
+      - name: Identify failed Android unit tests
+        if: failure() && steps.unit-tests.outcome == 'failure'
+        run: |
+          python3 - <<'PYTHON'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+
+          for path in Path("app/build/test-results/testReleaseUnitTest").glob("TEST-*.xml"):
+              for case in ET.parse(path).iter("testcase"):
+                  if case.find("failure") is not None or case.find("error") is not None:
+                      label = (case.get("classname", "") + "." + case.get("name", "")).replace("\n", " ")
+                      print("::error::Android unit test failed: " + label)
+          PYTHON
 
       - name: Upload unit test diagnostics
         id: unit-test-diagnostics
@@ -777,20 +805,6 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
           overwrite: true
-
-      - name: Scan the unsigned APK with a pinned ClamAV image
-        run: |
-          set -euo pipefail
-          image=clamav/clamav@sha256:55e069d518bf0306ed598f1b8a3c686ec48dfa58361af2515ecc95df1ae0e9a8
-          docker pull "$image"
-          {
-            echo "Scanner image: $image"
-            docker run --rm --network none --entrypoint clamscan "$image" --version
-            docker run --rm --network none --entrypoint clamscan \
-              --mount "type=bind,src=$PWD/app/build/outputs/apk/release,dst=/inputs,readonly" \
-              "$image" --infected --alert-exceeds-max=yes --fail-if-cvd-older-than=7 \
-              --max-filesize=512M --max-scansize=1024M /inputs/app-release-unsigned.apk
-          } | tee app/build/outputs/apk/release/antivirus.txt
 
       - name: Record the public certificate pin in the signing input
         env:
