@@ -796,7 +796,7 @@ jobs:
           set -euo pipefail
           APK=$(find app/build/outputs/apk -name '*.apk' | head -1)
           APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
-          "$APKSIGNER" verify --min-sdk-version 21 --verbose --print-certs "$APK" | tee /tmp/sig.txt
+          "$APKSIGNER" verify --min-sdk-version 21 --verbose --print-certs-pem "$APK" | tee /tmp/sig.txt
           unzip -l "$APK" | grep -qE 'META-INF/.*\.(SF|RSA|DSA)$' \
             || { echo "::error::apk carries no JAR signature files"; exit 1; }
           for scheme in "v1 scheme (JAR signing): true" "v2 scheme (APK Signature Scheme v2): true" \
@@ -818,13 +818,28 @@ jobs:
              "$package" == *"versionCode='1'"* && "$package" == *"versionName='0.1.0'"* ]] ||
             { echo "::error::Unexpected APK identity: $package"; exit 1; }
 
-          digest=$(awk '/^Signer #1 certificate SHA-256 digest:/ {print tolower($NF)}' /tmp/sig.txt)
-          [[ "$digest" == a40da80a59d170caa950cf15c18c454d47a39b26989d8b640ecd745ba71bf5dc ]] ||
-            { echo "::error::Unexpected APK certificate SHA-256: $digest"; exit 1; }
-
           python3 - "$apk" <<'PYTHON'
+          import base64
+          import hashlib
+          import re
           import sys
+          from pathlib import Path
           from zipfile import ZipFile
+
+          signature = Path("/tmp/sig.txt").read_text()
+          certificates = re.findall(
+              r"-----BEGIN CERTIFICATE-----\s*(.*?)\s*-----END CERTIFICATE-----",
+              signature,
+              flags=re.DOTALL,
+          )
+          digests = {
+              hashlib.sha256(base64.b64decode("".join(cert.split()), validate=True)).hexdigest()
+              for cert in certificates
+          }
+          expected = "a40da80a59d170caa950cf15c18c454d47a39b26989d8b640ecd745ba71bf5dc"
+          if digests != {expected}:
+              sys.exit(f"Unexpected APK certificate SHA-256: {sorted(digests)}")
+          print(f"Verified APK certificate SHA-256: {expected}")
 
           with ZipFile(sys.argv[1]) as apk:
               entries = set(apk.namelist())
