@@ -24,7 +24,11 @@ try
     Throws<IOException>(() => PatchOperations.WriteManifest(patch, [First]));
     Throws<InvalidDataException>(() => PatchOperations.WriteManifest(patch, ["natives/../../evil.tex.251111100"]));
     Throws<InvalidDataException>(() => PatchOperations.WriteManifest(patch, ["natives/stm/AUX.tex.251111100"]));
-    Throws<InvalidDataException>(() => PatchOperations.WriteManifest(patch, ["natives/stm/streaming/test.tex.251111100"]));
+    const string orphan = "natives/stm/streaming/test.tex.251111100";
+    string orphanPath = Path.Combine(patch, orphan);
+    Directory.CreateDirectory(Path.GetDirectoryName(orphanPath)!);
+    File.WriteAllBytes(orphanPath, tex);
+    Throws<InvalidDataException>(() => PatchOperations.WriteManifest(patch, [orphan]));
     Throws<InvalidOperationException>(() => PatchOperations.Install(game, patch));
     Assert(!File.Exists(target1), "install requires experimental opt-in");
 
