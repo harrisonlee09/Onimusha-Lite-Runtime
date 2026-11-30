@@ -1,0 +1,136 @@
+diff --git a/libs/vkd3d/state.c b/libs/vkd3d/state.c
+index f3a243ad..f0d53028 100644
+--- a/libs/vkd3d/state.c
++++ b/libs/vkd3d/state.c
+@@ -66,14 +66,106 @@ static void olr_pso_leave(void)
+     pthread_mutex_unlock(&olr_pso_mutex);
+ }
+ 
++struct olr_pso_profile
++{
++    uint64_t samples;
++    uint64_t last_sample_ns;
++    uint64_t graphics;
++    uint64_t compute;
++    uint64_t non_success;
++    uint64_t call_ns_total;
++    uint64_t call_ns_max;
++    unsigned int active;
++    unsigned int peak;
++};
++
++static pthread_mutex_t olr_pso_profile_mutex = PTHREAD_MUTEX_INITIALIZER;
++static struct olr_pso_profile olr_pso_profile;
++
++static void olr_pso_profile_begin(void)
++{
++    pthread_mutex_lock(&olr_pso_profile_mutex);
++    ++olr_pso_profile.active;
++    if (olr_pso_profile.peak < olr_pso_profile.active)
++        olr_pso_profile.peak = olr_pso_profile.active;
++    pthread_mutex_unlock(&olr_pso_profile_mutex);
++}
++
++static bool olr_pso_profile_end(bool graphics, uint64_t start, VkResult result, struct olr_pso_profile *snapshot)
++{
++    uint64_t now = vkd3d_get_current_time_ns();
++    uint64_t duration = now - start;
++    bool report;
++
++    pthread_mutex_lock(&olr_pso_profile_mutex);
++    --olr_pso_profile.active;
++    if (graphics)
++        ++olr_pso_profile.graphics;
++    else
++        ++olr_pso_profile.compute;
++    olr_pso_profile.non_success += result != VK_SUCCESS;
++    olr_pso_profile.call_ns_total += duration;
++    if (olr_pso_profile.call_ns_max < duration)
++        olr_pso_profile.call_ns_max = duration;
++
++    report = !olr_pso_profile.samples || (now >= olr_pso_profile.last_sample_ns &&
++            now - olr_pso_profile.last_sample_ns >= 250000000ull);
++    if (report)
++    {
++        olr_pso_profile.last_sample_ns = now;
++        ++olr_pso_profile.samples;
++        *snapshot = olr_pso_profile;
++    }
++    pthread_mutex_unlock(&olr_pso_profile_mutex);
++    return report;
++}
++
++static void olr_pso_profile_log(const struct olr_pso_profile *snapshot, unsigned int teardown)
++{
++    INFO("OLR_PSO_PROFILE scope=process sample=%"PRIu64" ns=%"PRIu64" teardown=%u"
++            " graphics=%"PRIu64" compute=%"PRIu64" non_success=%"PRIu64
++            " active=%u peak=%u call_ns_total=%"PRIu64" call_ns_max=%"PRIu64".\n",
++            snapshot->samples, snapshot->last_sample_ns, teardown,
++            snapshot->graphics, snapshot->compute, snapshot->non_success,
++            snapshot->active, snapshot->peak, snapshot->call_ns_total, snapshot->call_ns_max);
++}
++
++void vkd3d_pso_profile_finish(void)
++{
++    struct olr_pso_profile snapshot;
++
++    if (!vkd3d_memory_profile_is_enabled())
++        return;
++    pthread_mutex_lock(&olr_pso_profile_mutex);
++    olr_pso_profile.last_sample_ns = vkd3d_get_current_time_ns();
++    ++olr_pso_profile.samples;
++    snapshot = olr_pso_profile;
++    pthread_mutex_unlock(&olr_pso_profile_mutex);
++    olr_pso_profile_log(&snapshot, 1);
++}
++
+ static VkResult olr_create_graphics_pipelines(PFN_vkCreateGraphicsPipelines create,
+         VkDevice device, VkPipelineCache cache, uint32_t count,
+         const VkGraphicsPipelineCreateInfo *info, const VkAllocationCallbacks *callbacks, VkPipeline *pipelines)
+ {
++    struct olr_pso_profile snapshot;
++    bool profile, report = false;
++    uint64_t start = 0;
+     VkResult vr;
++
+     olr_pso_enter();
++    profile = vkd3d_memory_profile_is_enabled();
++    if (profile)
++    {
++        olr_pso_profile_begin();
++        start = vkd3d_get_current_time_ns();
++    }
+     vr = create(device, cache, count, info, callbacks, pipelines);
++    if (profile)
++        report = olr_pso_profile_end(true, start, vr, &snapshot);
+     olr_pso_leave();
++    if (report)
++        olr_pso_profile_log(&snapshot, 0);
+     return vr;
+ }
+ 
+@@ -81,10 +173,24 @@ static VkResult olr_create_compute_pipelines(PFN_vkCreateComputePipelines create
+         VkDevice device, VkPipelineCache cache, uint32_t count,
+         const VkComputePipelineCreateInfo *info, const VkAllocationCallbacks *callbacks, VkPipeline *pipelines)
+ {
++    struct olr_pso_profile snapshot;
++    bool profile, report = false;
++    uint64_t start = 0;
+     VkResult vr;
++
+     olr_pso_enter();
++    profile = vkd3d_memory_profile_is_enabled();
++    if (profile)
++    {
++        olr_pso_profile_begin();
++        start = vkd3d_get_current_time_ns();
++    }
+     vr = create(device, cache, count, info, callbacks, pipelines);
++    if (profile)
++        report = olr_pso_profile_end(false, start, vr, &snapshot);
+     olr_pso_leave();
++    if (report)
++        olr_pso_profile_log(&snapshot, 0);
+     return vr;
+ }
+ 

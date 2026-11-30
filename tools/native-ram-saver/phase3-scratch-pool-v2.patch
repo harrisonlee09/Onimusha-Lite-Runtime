@@ -1,0 +1,288 @@
+diff --git a/libs/vkd3d/device.c b/libs/vkd3d/device.c
+index e7830fd..34851c6 100644
+--- a/libs/vkd3d/device.c
++++ b/libs/vkd3d/device.c
+@@ -24,6 +24,7 @@
+ #include "vkd3d_timestamp_profiler.h"
+ #include "vkd3d_platform.h"
+ #include "vkd3d_d3dkmt.h"
++#include "olr_scratch_pressure.h"
+ 
+ #ifdef VKD3D_ENABLE_RENDERDOC
+ #include "vkd3d_renderdoc.h"
+@@ -3445,6 +3446,12 @@ static HRESULT d3d12_device_create_scratch_buffer(struct d3d12_device *device, e
+     }
+ 
+     scratch->offset = 0;
++    if (device->olr_scratch.enabled)
++    {
++        pthread_mutex_lock(&device->mutex);
++        ++device->olr_scratch.allocated;
++        pthread_mutex_unlock(&device->mutex);
++    }
+     return S_OK;
+ }
+ 
+@@ -3481,6 +3488,8 @@ HRESULT d3d12_device_get_scratch_buffer(struct d3d12_device *device, enum vkd3d_
+             *scratch = *candidate;
+             scratch->offset = 0;
+             pool->scratch_buffers[i - 1] = pool->scratch_buffers[--pool->scratch_buffer_count];
++            if (device->olr_scratch.enabled)
++                ++device->olr_scratch.reused;
+             pthread_mutex_unlock(&device->mutex);
+             return S_OK;
+         }
+@@ -3492,10 +3501,117 @@ HRESULT d3d12_device_get_scratch_buffer(struct d3d12_device *device, enum vkd3d_
+ 
+ #define OLR_IDLE_SCRATCH_BUFFER_CAP 4u
+ 
++static uint64_t olr_scratch_retained_bytes(const struct d3d12_device *device)
++{
++    uint64_t bytes = 0;
++    unsigned int i;
++    for (i = 0; i < VKD3D_SCRATCH_POOL_KIND_COUNT; ++i)
++        bytes += device->scratch_pools[i].scratch_buffer_count * device->scratch_pools[i].block_size;
++    return bytes;
++}
++
++static void olr_scratch_update(struct d3d12_device *device)
++{
++    struct vkd3d_scratch_buffer retired[VKD3D_SCRATCH_POOL_KIND_COUNT * OLR_IDLE_SCRATCH_BUFFER_CAP];
++    struct olr_scratch_state *state = &device->olr_scratch;
++    struct d3d12_device_scratch_pool *pool, *largest;
++    uint64_t now = vkd3d_get_current_time_ns();
++    uint64_t bytes, byte_limit, allocated, reused, released;
++    unsigned int pressure = 0, count_limit, retired_count = 0, i;
++    bool valid, report;
++
++    pthread_mutex_lock(&device->mutex);
++    if (now < state->next_sample_ns || state->reading)
++    {
++        pthread_mutex_unlock(&device->mutex);
++        return;
++    }
++    state->next_sample_ns = now + 500000000ull;
++    state->reading = true;
++    pthread_mutex_unlock(&device->mutex);
++
++    valid = olr_scratch_read_pressure(state->status_path, &pressure);
++    count_limit = olr_scratch_count_limit(pressure);
++    byte_limit = olr_scratch_byte_limit(pressure);
++
++    pthread_mutex_lock(&device->mutex);
++    report = pressure != state->pressure || valid != state->status_valid || now >= state->next_log_ns;
++    state->pressure = pressure;
++    state->status_valid = valid;
++    state->reading = false;
++
++    for (i = 0; i < VKD3D_SCRATCH_POOL_KIND_COUNT; ++i)
++    {
++        pool = &device->scratch_pools[i];
++        while (pool->scratch_buffer_count > count_limit)
++            retired[retired_count++] = pool->scratch_buffers[--pool->scratch_buffer_count];
++    }
++    bytes = olr_scratch_retained_bytes(device);
++    while (bytes > byte_limit)
++    {
++        largest = NULL;
++        for (i = 0; i < VKD3D_SCRATCH_POOL_KIND_COUNT; ++i)
++        {
++            pool = &device->scratch_pools[i];
++            if (pool->scratch_buffer_count && (!largest || pool->block_size > largest->block_size))
++                largest = pool;
++        }
++        assert(largest);
++        retired[retired_count++] = largest->scratch_buffers[--largest->scratch_buffer_count];
++        bytes -= largest->block_size;
++    }
++
++    state->released += retired_count;
++    allocated = state->allocated;
++    reused = state->reused;
++    released = state->released;
++    if (report)
++        state->next_log_ns = now + 2000000000ull;
++    pthread_mutex_unlock(&device->mutex);
++
++    for (i = 0; i < retired_count; ++i)
++        d3d12_device_destroy_scratch_buffer(device, &retired[i]);
++    if (report)
++        INFO("OLR scratch v2 status=%s tier=%u retained_bytes=%"PRIu64
++                " allocated_total=%"PRIu64" reused_total=%"PRIu64" released_total=%"PRIu64".\n",
++                valid ? "fresh" : "fallback", pressure, bytes, allocated, reused, released);
++}
++
++static void olr_scratch_return(struct d3d12_device *device, struct d3d12_device_scratch_pool *pool,
++        const struct vkd3d_scratch_buffer *scratch)
++{
++    struct olr_scratch_state *state = &device->olr_scratch;
++    uint64_t bytes, limit;
++
++    olr_scratch_update(device);
++
++    pthread_mutex_lock(&device->mutex);
++    bytes = olr_scratch_retained_bytes(device);
++    limit = olr_scratch_byte_limit(state->pressure);
++    if (scratch->allocation.resource.size == pool->block_size
++            && pool->scratch_buffer_count < olr_scratch_count_limit(state->pressure)
++            && bytes <= limit && pool->block_size <= limit - bytes)
++    {
++        pool->scratch_buffers[pool->scratch_buffer_count++] = *scratch;
++        pthread_mutex_unlock(&device->mutex);
++        return;
++    }
++
++    ++state->released;
++    pthread_mutex_unlock(&device->mutex);
++    d3d12_device_destroy_scratch_buffer(device, scratch);
++}
++
+ void d3d12_device_return_scratch_buffer(struct d3d12_device *device, enum vkd3d_scratch_pool_kind kind,
+         const struct vkd3d_scratch_buffer *scratch)
+ {
+     struct d3d12_device_scratch_pool *pool = &device->scratch_pools[kind];
++
++    if (device->olr_scratch.enabled)
++    {
++        olr_scratch_return(device, pool, scratch);
++        return;
++    }
+     pthread_mutex_lock(&device->mutex);
+ 
+     if (scratch->allocation.resource.size == pool->block_size &&
+@@ -10571,6 +10687,16 @@ static void vkd3d_scratch_pool_init(struct d3d12_device *device)
+     device->scratch_pools[VKD3D_SCRATCH_POOL_KIND_INDIRECT_PREPROCESS].scratch_buffer_size =
+             VKD3D_SCRATCH_BUFFER_COUNT_INDIRECT_PREPROCESS;
+ 
++    if (vkd3d_get_env_var("OLR_SCRATCH_V2", value, sizeof(value)) && !strcmp(value, "1"))
++    {
++        struct olr_scratch_state *state = &device->olr_scratch;
++
++        state->enabled = true;
++        if (!vkd3d_get_env_var("OLR_SCRATCH_V2_FILE", state->status_path, sizeof(state->status_path)))
++            state->status_path[0] = '\0';
++        INFO("OLR adaptive idle scratch pool enabled.\n");
++    }
++
+     if (vkd3d_get_env_var("OLR_GPU_MEMORY_POOL", value, sizeof(value)) && !strcmp(value, "1"))
+     {
+         for (i = 0; i < VKD3D_SCRATCH_POOL_KIND_COUNT; i++)
+diff --git a/libs/vkd3d/olr_scratch_pressure.h b/libs/vkd3d/olr_scratch_pressure.h
+new file mode 100644
+index 0000000..22b5d77
+--- /dev/null
++++ b/libs/vkd3d/olr_scratch_pressure.h
+@@ -0,0 +1,80 @@
++#ifndef VKD3D_OLR_SCRATCH_PRESSURE_H
++#define VKD3D_OLR_SCRATCH_PRESSURE_H
++
++#ifndef _WIN32
++#include <fcntl.h>
++#include <sys/stat.h>
++#include <time.h>
++#include <unistd.h>
++#endif
++
++#define OLR_SCRATCH_STATUS_MAX_AGE_SECONDS 10u
++
++static bool olr_scratch_read_pressure(const char *path, unsigned int *pressure)
++{
++    char value[2];
++#ifdef _WIN32
++    BY_HANDLE_FILE_INFORMATION info;
++    ULARGE_INTEGER modified, now;
++    FILETIME clock;
++    DWORD count;
++    HANDLE file;
++    bool valid;
++
++    /* A DOS drive path excludes device namespaces and UNC pipe paths. */
++    if (!path[0] || path[1] != ':' || (path[2] != '\\' && path[2] != '/'))
++        return false;
++    file = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
++            NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
++    if (file == INVALID_HANDLE_VALUE)
++        return false;
++
++    valid = GetFileType(file) == FILE_TYPE_DISK && GetFileInformationByHandle(file, &info)
++            && !(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
++            && !info.nFileSizeHigh && info.nFileSizeLow == sizeof(value);
++    if (valid)
++    {
++        GetSystemTimeAsFileTime(&clock);
++        now.LowPart = clock.dwLowDateTime;
++        now.HighPart = clock.dwHighDateTime;
++        modified.LowPart = info.ftLastWriteTime.dwLowDateTime;
++        modified.HighPart = info.ftLastWriteTime.dwHighDateTime;
++        valid = modified.QuadPart <= now.QuadPart
++                && now.QuadPart - modified.QuadPart <= 10000000ull * OLR_SCRATCH_STATUS_MAX_AGE_SECONDS
++                && ReadFile(file, value, sizeof(value), &count, NULL) && count == sizeof(value);
++    }
++    CloseHandle(file);
++#else
++    struct stat info;
++    time_t now;
++    int file;
++    bool valid;
++
++    file = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
++    if (file < 0)
++        return false;
++    now = time(NULL);
++    valid = !fstat(file, &info) && S_ISREG(info.st_mode) && info.st_size == sizeof(value)
++            && now != (time_t)-1 && info.st_mtime <= now
++            && difftime(now, info.st_mtime) <= OLR_SCRATCH_STATUS_MAX_AGE_SECONDS
++            && read(file, value, sizeof(value)) == sizeof(value);
++    close(file);
++#endif
++    if (!valid || value[0] < '0' || value[0] > '3' || value[1] != '\n')
++        return false;
++    *pressure = value[0] - '0';
++    return true;
++}
++
++static unsigned int olr_scratch_count_limit(unsigned int pressure)
++{
++    static const unsigned int limits[] = {4, 2, 1, 0};
++    return limits[pressure];
++}
++
++static uint64_t olr_scratch_byte_limit(unsigned int pressure)
++{
++    return (uint64_t)olr_scratch_count_limit(pressure) * (4u << 20);
++}
++
++#endif
+diff --git a/libs/vkd3d/vkd3d_private.h b/libs/vkd3d/vkd3d_private.h
+index 26b09c1..d5c96d4 100644
+--- a/libs/vkd3d/vkd3d_private.h
++++ b/libs/vkd3d/vkd3d_private.h
+@@ -5603,6 +5603,20 @@ typedef ID3D12DXVKInteropDevice3 d3d12_dxvk_interop_device_iface;
+ /* ID3DLowLatencyDevice */
+ typedef ID3DLowLatencyDevice d3d_low_latency_device_iface;
+ 
++struct olr_scratch_state
++{
++    char status_path[1024];
++    uint64_t next_sample_ns;
++    uint64_t next_log_ns;
++    uint64_t allocated;
++    uint64_t reused;
++    uint64_t released;
++    unsigned int pressure;
++    bool enabled;
++    bool reading;
++    bool status_valid;
++};
++
+ struct d3d12_device_scratch_pool
+ {
+     struct vkd3d_scratch_buffer scratch_buffers[VKD3D_MAX_SCRATCH_BUFFER_COUNT];
+@@ -5927,6 +5941,7 @@ struct d3d12_device
+     uint64_t sparse_init_timeline_value;
+ 
+     struct d3d12_device_scratch_pool scratch_pools[VKD3D_SCRATCH_POOL_KIND_COUNT];
++    struct olr_scratch_state olr_scratch;
+ 
+     struct vkd3d_query_pool query_pools[VKD3D_VIRTUAL_QUERY_POOL_COUNT];
+     size_t query_pool_count;

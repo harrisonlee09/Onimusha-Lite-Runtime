@@ -18,8 +18,11 @@ if git submodule status --recursive | grep -Eq '^[-+U]'; then
 fi
 
 case "$mode" in
-    experimental)
+    experimental|phase1)
         patches=("$patch_dir/vkd3d-pso-slots.patch" "$patch_dir"/phase1-*.patch)
+        if [[ "$mode" == experimental ]]; then
+            patches+=("$patch_dir"/phase3-*.patch)
+        fi
         git apply --check "${patches[@]}"
         git apply "${patches[@]}"
         trap 'git apply --reverse "${patches[@]}"' EXIT

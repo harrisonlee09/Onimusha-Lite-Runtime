@@ -1,0 +1,184 @@
+name: OLR Native RAM Saver Phase 3
+run-name: Native RAM Saver Phase 3 on ${{ github.sha }}
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [olr-native-phase3]
+    paths:
+      - '.github/workflows/native-phase3.yml'
+      - 'artifacts/native-vkd3d/**'
+      - 'tools/native-ram-saver/**'
+      - 'docs/olr-native-ram-saver.md'
+      - 'docs/phase3-*.md'
+      - 'tools/phase3/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-phase3-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify-and-publish:
+    if: github.ref == 'refs/heads/olr-native-phase3'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Verify and stage original artifacts
+        run: |
+          set -euo pipefail
+          mkdir out
+          cp artifacts/native-vkd3d/* "$RUNNER_TEMP/"
+          cp docs/phase3-native.md out/INSTALL-AND-ROLLBACK.md
+          cd "$RUNNER_TEMP"
+          sha256sum --strict --check OLR-VKD3D-SHA256SUMS
+          unzip -tq OLR-VKD3D-Experimental-71cae091-ARM64X.zip
+          mkdir "$RUNNER_TEMP/original" "$RUNNER_TEMP/vkd3d"
+          unzip -q OLR-VKD3D-Experimental-71cae091-ARM64X.zip -d "$RUNNER_TEMP/original"
+          tar -xzf OLR-VKD3D-71cae091-source.tar.gz -C "$RUNNER_TEMP/vkd3d"
+          cd "$RUNNER_TEMP/original"
+          sha256sum --strict --check SHA256SUMS
+
+      - name: Prepare pinned ARM64X build tools
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 4 https://github.com/mstorsjo/llvm-mingw/releases/download/20261117/llvm-mingw-20261117-ucrt-ubuntu-22.04-x86_64.tar.xz -o mingw.tar.xz
+          curl -fsSL --retry 4 'https://deb.debian.org/debian/pool/main/g/glslang/glslang-tools_15.1.0+1.4.309.0-1_amd64.deb' -o glslang.deb
+          sha256sum --strict --check <<'SUMS'
+          e7a15a49a2ea95e9f3d8a9d0cfabe5052a4b10fb4777cc54de5a8c27b64bb701  mingw.tar.xz
+          c3025c4af63244296bc9d466746763c809d3f3f126408fc2c7b07070886a7759  glslang.deb
+          SUMS
+          tar -xf mingw.tar.xz
+          dpkg-deb -x glslang.deb glslang
+          python3 -m venv native-venv
+          native-venv/bin/python -m pip install meson==1.12.1 ninja==1.13.2
+          printf '%s\n' "$RUNNER_TEMP/llvm-mingw-20261117-ucrt-ubuntu-22.04-x86_64/bin" \
+            "$RUNNER_TEMP/glslang/usr/bin" "$RUNNER_TEMP/native-venv/bin" >> "$GITHUB_PATH"
+
+      - name: Build Phase 1 comparison and Phase 3 DLLs
+        run: |
+          set -euo pipefail
+          source_dir="$RUNNER_TEMP/vkd3d"
+          git -C "$source_dir" apply --reverse --check "$GITHUB_WORKSPACE/tools/native-ram-saver/vkd3d-pso-slots.patch"
+          python3 tools/native-ram-saver/test-pso-slots.py "$source_dir/libs/vkd3d/state.c"
+          cd "$source_dir"
+          for patch in "$GITHUB_WORKSPACE"/tools/native-ram-saver/phase1-*.patch; do
+            git apply --check "$patch"
+            git apply "$patch"
+          done
+          python3 "$GITHUB_WORKSPACE/tools/native-ram-saver/test-idle-scratch-pool.py" libs/vkd3d/device.c libs/vkd3d/vkd3d_private.h
+          python3 "$GITHUB_WORKSPACE/tools/native-ram-saver/test-fileback.py" "$source_dir"
+          meson setup "$RUNNER_TEMP/build" --cross-file build-arm64x.txt --buildtype release -Denable_trace=true
+          meson compile -C "$RUNNER_TEMP/build" -j 4
+          mkdir "$RUNNER_TEMP/baseline"
+          cp "$RUNNER_TEMP/build/libs/d3d12/d3d12.dll" "$RUNNER_TEMP/build/libs/d3d12core/d3d12core.dll" "$RUNNER_TEMP/baseline/"
+          for patch in "$GITHUB_WORKSPACE"/tools/native-ram-saver/phase3-*.patch; do
+            git apply --check "$patch"
+            git apply "$patch"
+          done
+          python3 "$GITHUB_WORKSPACE/tools/native-ram-saver/test-scratch-pool-v2.py" libs/vkd3d/device.c libs/vkd3d/vkd3d_private.h
+          python3 "$GITHUB_WORKSPACE/tools/native-ram-saver/test-profiler.py" "$source_dir"
+          python3 "$GITHUB_WORKSPACE/tools/native-ram-saver/test-pso-slots.py" libs/vkd3d/state.c
+          for test in "$GITHUB_WORKSPACE"/tools/phase3/test-*.py; do
+            PYTHONDONTWRITEBYTECODE=1 python3 "$test"
+          done
+          tar --sort=name -czf "$GITHUB_WORKSPACE/out/OLR-VKD3D-Phase3-source.tar.gz" .
+          meson compile -C "$RUNNER_TEMP/build" -j 4
+
+      - name: Verify ARM64X DLL signatures, exports and import libraries
+        run: |
+          set -euo pipefail
+          for name in d3d12 d3d12core; do
+            for variant in baseline rebuilt; do
+              dll="$RUNNER_TEMP/baseline/$name.dll"
+              if [[ "$variant" == rebuilt ]]; then dll="$RUNNER_TEMP/build/libs/$name/$name.dll"; fi
+              report="out/$variant-$name-pe.txt"
+              llvm-readobj --file-headers --coff-load-config --coff-imports --coff-exports "$dll" > "$report"
+              grep -Fq 'Machine: IMAGE_FILE_MACHINE_ARM64X' "$report"
+              grep -Fq 'Machine: IMAGE_FILE_MACHINE_ARM64EC' "$report"
+              grep -Fq 'CHPEMetadata [' "$report"
+              awk '/^Export \{/ { table=1 } /^}/ { table=0 } table && /Name:|Ordinal:/ { print }' \
+                "$report" > "$RUNNER_TEMP/$variant-$name-exports.txt"
+              awk '/^Import \{/ { table=1 } /^}/ { table=0 } table && /Name:/ { print }' \
+                "$report" > "$RUNNER_TEMP/$variant-$name-imports.txt"
+              test -s "$RUNNER_TEMP/$variant-$name-exports.txt"
+            done
+            for kind in exports imports; do
+              diff -u "$RUNNER_TEMP/baseline-$name-$kind.txt" "$RUNNER_TEMP/rebuilt-$name-$kind.txt"
+            done
+          done
+
+      - name: Stage integrated experimental DLLs and original comparison pair
+        run: |
+          set -euo pipefail
+          mkdir -p out/baseline out/experimental out/patches
+          cp "$RUNNER_TEMP/baseline/"*.dll out/baseline/
+          for name in d3d12 d3d12core; do
+            cp "$RUNNER_TEMP/build/libs/$name/$name.dll" out/experimental/
+          done
+          cp tools/native-ram-saver/*.patch out/patches/
+          cp tools/native-ram-saver/test-*.py out/
+          cp tools/native-ram-saver/{swap-dlls.py,build-vkd3d.sh} out/
+          cp "$RUNNER_TEMP/original/"{LICENSE,COPYING,upstream-commit.txt,submodules.txt} out/
+          cp docs/phase1-*.md docs/olr-native-texture-research.md out/
+          cp tools/native-ram-saver/phase1-*.md out/
+          cp docs/phase3-*.md out/
+          mkdir out/tools
+          cp tools/phase3/*.py out/tools/
+          cp tools/phase3/*.md out/tools/
+
+      - name: ClamAV scan integrated source and all DLLs
+        run: |
+          set -euo pipefail
+          image=clamav/clamav@sha256:55e069d518bf0306ed598f1b8a3c686ec48dfa58361af2515ecc95df1ae0e9a8
+          docker pull "$image"
+          {
+            echo "Scanner image: $image"
+            docker run --rm --network none --user 0:0 --entrypoint clamscan "$image" --version
+            docker run --rm --network none --user 0:0 --entrypoint clamscan \
+              -v "$PWD/out:/packages:ro" \
+              "$image" --recursive --infected --alert-exceeds-max=yes --fail-if-cvd-older-than=7 \
+              --max-filesize=512M --max-scansize=1024M --max-files=30000 --max-scantime=300000 \
+              /packages/OLR-VKD3D-Phase3-source.tar.gz /packages/baseline /packages/experimental /packages/tools
+          } 2>&1 | tee out/ClamAV.txt
+
+      - name: Record scanner diagnostics
+        if: failure()
+        run: |
+          if [ -f out/ClamAV.txt ]; then
+            {
+              echo '### ClamAV diagnostics'
+              echo '```text'
+              tail -40 out/ClamAV.txt
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Publish and verify file checksums
+        run: |
+          set -euo pipefail
+          cd out
+          find . -type f -print0 | sort -z | xargs -0 sha256sum | sed 's|  \./|  |' > ../SHA256SUMS
+          mv ../SHA256SUMS .
+          sha256sum --strict --check SHA256SUMS
+
+      - uses: actions/upload-artifact@v4
+        id: upload
+        with:
+          name: OLR-Native-RAM-Saver-Phase-3
+          path: out/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
+
+      - name: Record download URL
+        env:
+          ARTIFACT_URL: ${{ steps.upload.outputs.artifact-url }}
+        run: printf '[Download verified native artifact](%s)\n' "$ARTIFACT_URL" >> "$GITHUB_STEP_SUMMARY"

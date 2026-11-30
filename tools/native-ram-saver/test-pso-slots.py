@@ -7,9 +7,12 @@ import sys
 import tempfile
 
 source = Path(sys.argv[1]).read_text()
+profile = "struct olr_pso_profile" in source
 gate = source[source.index("static pthread_once_t olr_pso_once"):source.index("/* ID3D12RootSignature */")]
 preamble = r"""
 #include <assert.h>
+#include <inttypes.h>
+#include <time.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdbool.h>
@@ -18,7 +21,9 @@ preamble = r"""
 #include <string.h>
 #include <unistd.h>
 
-#define INFO(...) ((void)0)
+static void test_log(const char *format, ...) { (void)format; }
+#define INFO(...) test_log(__VA_ARGS__)
+#define VK_SUCCESS 0
 typedef int VkResult, VkDevice, VkPipelineCache, VkPipeline;
 typedef int VkGraphicsPipelineCreateInfo, VkComputePipelineCreateInfo, VkAllocationCallbacks;
 typedef VkResult (*PFN_vkCreateGraphicsPipelines)(VkDevice, VkPipelineCache, uint32_t,
@@ -32,6 +37,22 @@ static bool vkd3d_get_env_var(const char *name, char *out, size_t size)
     if (!value || strlen(value) >= size) return false;
     strcpy(out, value);
     return true;
+}
+"""
+if profile:
+    preamble += r"""
+#define OLR_TEST_PSO_PROFILE
+static bool vkd3d_memory_profile_is_enabled(void)
+{
+    const char *value = getenv("OLR_VK_ALLOCATION_PROFILE");
+    return value && !strcmp(value, "1");
+}
+
+static uint64_t vkd3d_get_current_time_ns(void)
+{
+    struct timespec t;
+    assert(clock_gettime(CLOCK_MONOTONIC, &t) == 0);
+    return t.tv_sec * 1000000000ull + t.tv_nsec;
 }
 """
 test = r"""
@@ -76,6 +97,20 @@ int main(int argc, char **argv)
     int observed = atomic_load(&peak);
     assert(!atomic_load(&active));
     assert(want ? observed == want : observed > 4);
+#ifdef OLR_TEST_PSO_PROFILE
+    if (vkd3d_memory_profile_is_enabled())
+    {
+        assert(olr_pso_profile.graphics == 4 && olr_pso_profile.compute == 4);
+        assert(olr_pso_profile.non_success == 8 && olr_pso_profile.active == 0);
+        if (want)
+            assert(olr_pso_profile.peak <= (unsigned int)want);
+        assert(olr_pso_profile.peak > 0);
+        assert(olr_pso_profile.call_ns_total >= olr_pso_profile.call_ns_max);
+        assert(olr_pso_profile.call_ns_max > 0);
+    }
+    else
+        assert(!olr_pso_profile.samples && !olr_pso_profile.active);
+#endif
     pthread_barrier_destroy(&start);
 }
 """
@@ -93,5 +128,7 @@ with tempfile.TemporaryDirectory() as temp:
         env.pop("OLR_VKD3D_PSO_SLOTS", None)
         if setting is not None:
             env["OLR_VKD3D_PSO_SLOTS"] = setting
-        subprocess.run([str(binary), expected], check=True, env=env, timeout=10)
-        print(f"{setting or 'Auto'}: pass")
+        for profile_setting in ("0", "1") if profile else ("0",):
+            env["OLR_VK_ALLOCATION_PROFILE"] = profile_setting
+            subprocess.run([str(binary), expected], check=True, env=env, timeout=10)
+            print(f"{setting or 'Auto'}: pass (profiler={profile_setting})")

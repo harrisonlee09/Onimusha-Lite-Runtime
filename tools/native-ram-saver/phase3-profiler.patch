@@ -1,0 +1,247 @@
+diff --git a/libs/vkd3d/device.c b/libs/vkd3d/device.c
+index 08b9e266..1b60516a 100644
+--- a/libs/vkd3d/device.c
++++ b/libs/vkd3d/device.c
+@@ -3962,6 +3962,8 @@ static void d3d12_device_destroy(struct d3d12_device *device)
+     if (device->device_info.fault_features.deviceFaultReportMasked)
+         d3d12_device_poll_device_faults(device, 0);
+ 
++    vkd3d_memory_profile_finish(device);
++    vkd3d_pso_profile_finish();
+     vkd3d_free((void *)device->vk_info.extension_names);
+     VK_CALL(vkDestroyDevice(device->vk_device, NULL));
+     rwlock_destroy(&device->fragment_output_lock);
+diff --git a/libs/vkd3d/memory.c b/libs/vkd3d/memory.c
+index 45300738..8bc826fa 100644
+--- a/libs/vkd3d/memory.c
++++ b/libs/vkd3d/memory.c
+@@ -881,6 +881,156 @@ static HRESULT vkd3d_create_global_buffer(struct d3d12_device *device, VkDeviceS
+     return vkd3d_create_buffer(device, heap_properties, heap_flags, &resource_desc, "global-buffer", vk_buffer);
+ }
+ 
++enum vkd3d_memory_profile_event
++{
++    VKD3D_MEMORY_PROFILE_ALLOCATE,
++    VKD3D_MEMORY_PROFILE_FREE,
++    VKD3D_MEMORY_PROFILE_FAIL,
++    VKD3D_MEMORY_PROFILE_FINISH,
++};
++
++static pthread_once_t olr_vkprofile_once = PTHREAD_ONCE_INIT;
++static pthread_mutex_t olr_vkprofile_mutex = PTHREAD_MUTEX_INITIALIZER;
++static bool olr_vkprofile_enabled;
++
++static void olr_vkprofile_init(void)
++{
++    char value[8];
++    olr_vkprofile_enabled = vkd3d_get_env_var("OLR_VK_ALLOCATION_PROFILE", value, sizeof(value)) &&
++            !strcmp(value, "1") && vkd3d_dbg_get_level(VKD3D_DBG_CHANNEL) >= VKD3D_DBG_LEVEL_INFO;
++}
++
++bool vkd3d_memory_profile_is_enabled(void)
++{
++    pthread_once(&olr_vkprofile_once, olr_vkprofile_init);
++    return olr_vkprofile_enabled;
++}
++
++static bool vkd3d_memory_profile_update(struct vkd3d_memory_profile *profile,
++        enum vkd3d_memory_profile_event event, uint32_t heap_index, VkDeviceSize size,
++        VkResult result, uint64_t now)
++{
++    struct vkd3d_memory_profile_heap *heap = &profile->heaps[heap_index];
++
++    switch (event)
++    {
++        case VKD3D_MEMORY_PROFILE_ALLOCATE:
++            if (size > UINT64_MAX - profile->current)
++            {
++                ++profile->mismatches;
++                break;
++            }
++            ++profile->allocations;
++            ++heap->live_count;
++            heap->current += size;
++            profile->current += size;
++            if (heap->peak < heap->current)
++                heap->peak = heap->current;
++            if (profile->peak < profile->current)
++                profile->peak = profile->current;
++            if (profile->largest_allocation < size)
++                profile->largest_allocation = size;
++            break;
++
++        case VKD3D_MEMORY_PROFILE_FREE:
++            if (!heap->live_count || heap->current < size || profile->current < size)
++            {
++                ++profile->mismatches;
++                break;
++            }
++            ++profile->frees;
++            --heap->live_count;
++            heap->current -= size;
++            profile->current -= size;
++            break;
++
++        case VKD3D_MEMORY_PROFILE_FAIL:
++            ++profile->failures;
++            profile->last_error = result;
++            break;
++
++        case VKD3D_MEMORY_PROFILE_FINISH:
++            break;
++    }
++
++    if (profile->samples && event != VKD3D_MEMORY_PROFILE_FINISH &&
++            now - profile->last_sample_ns < 1000000000ull &&
++            (now - profile->last_sample_ns < 250000000ull ||
++            (event != VKD3D_MEMORY_PROFILE_FAIL && profile->peak - profile->last_peak < 128ull * 1024 * 1024)))
++        return false;
++
++    profile->last_sample_ns = now;
++    profile->last_peak = profile->peak;
++    ++profile->samples;
++    return true;
++}
++
++static void vkd3d_memory_profile_sample(struct d3d12_device *device,
++        enum vkd3d_memory_profile_event event, uint32_t memory_type, VkDeviceSize size, VkResult result)
++{
++    const struct vkd3d_vk_device_procs *vk_procs = &device->vk_procs;
++    VkPhysicalDeviceMemoryBudgetPropertiesEXT budget_info;
++    VkPhysicalDeviceMemoryProperties2 props;
++    const struct vkd3d_memory_profile_heap *heap;
++    struct vkd3d_memory_profile snapshot;
++    uint32_t heap_index, i;
++    uint64_t now;
++
++    if (!vkd3d_memory_profile_is_enabled())
++        return;
++
++    heap_index = event == VKD3D_MEMORY_PROFILE_FINISH ? 0 :
++            device->memory_properties.memoryTypes[memory_type].heapIndex;
++
++    pthread_mutex_lock(&olr_vkprofile_mutex);
++    now = vkd3d_get_current_time_ns();
++    if (!vkd3d_memory_profile_update(&device->memory_info.profile, event, heap_index, size, result, now))
++    {
++        pthread_mutex_unlock(&olr_vkprofile_mutex);
++        return;
++    }
++    snapshot = device->memory_info.profile;
++    pthread_mutex_unlock(&olr_vkprofile_mutex);
++
++    INFO("OLR_VK_PROFILE device=%p sample=%"PRIu64" ns=%"PRIu64" end=%u"
++            " current=%"PRIu64" peak=%"PRIu64" largest=%"PRIu64" allocations=%"PRIu64
++            " frees=%"PRIu64" failures=%"PRIu64" last_error=%d mismatches=%"PRIu64
++            " event=%u event_type=%u event_bytes=%"PRIu64".\n",
++            (void *)device, snapshot.samples, now, (unsigned int)(event == VKD3D_MEMORY_PROFILE_FINISH),
++            snapshot.current, snapshot.peak, snapshot.largest_allocation, snapshot.allocations,
++            snapshot.frees, snapshot.failures, snapshot.last_error, snapshot.mismatches,
++            (unsigned int)event, memory_type, size);
++
++    if (device->vk_info.EXT_memory_budget)
++    {
++        memset(&budget_info, 0, sizeof(budget_info));
++        props.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2;
++        props.pNext = &budget_info;
++        budget_info.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT;
++
++        VK_CALL(vkGetPhysicalDeviceMemoryProperties2(device->vk_physical_device, &props));
++    }
++
++    for (i = 0; i < device->memory_properties.memoryHeapCount; ++i)
++    {
++        heap = &snapshot.heaps[i];
++        INFO("OLR_VK_HEAP device=%p sample=%"PRIu64" heap=%u local=%u current=%"PRIu64
++                " peak=%"PRIu64" live=%"PRIu64" capacity=%"PRIu64" budget_valid=%u"
++                " budget=%"PRIu64" usage=%"PRIu64".\n",
++                (void *)device, snapshot.samples, i,
++                !!(device->memory_properties.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT),
++                heap->current, heap->peak, heap->live_count, device->memory_properties.memoryHeaps[i].size,
++                !!device->vk_info.EXT_memory_budget,
++                device->vk_info.EXT_memory_budget ? budget_info.heapBudget[i] : 0,
++                device->vk_info.EXT_memory_budget ? budget_info.heapUsage[i] : 0);
++    }
++}
++
++void vkd3d_memory_profile_finish(struct d3d12_device *device)
++{
++    vkd3d_memory_profile_sample(device, VKD3D_MEMORY_PROFILE_FINISH, 0, 0, VK_SUCCESS);
++}
++
+ static void vkd3d_report_memory_budget(struct d3d12_device *device)
+ {
+     const struct vkd3d_vk_device_procs *vk_procs = &device->vk_procs;
+@@ -923,6 +1073,8 @@ void vkd3d_free_device_memory(struct d3d12_device *device, const struct vkd3d_de
+     }
+ 
+     VK_CALL(vkFreeMemory(device->vk_device, allocation->vk_memory, NULL));
++    vkd3d_memory_profile_sample(device, VKD3D_MEMORY_PROFILE_FREE,
++            allocation->vk_memory_type, allocation->size, VK_SUCCESS);
+     rebar_budget = !!(device->memory_info.rebar_budget_mask & (1u << allocation->vk_memory_type));
+ 
+     if (rebar_budget || VKD3D_CONFIG_FLAG_IS_SET(LOG_MEMORY_BUDGET))
+@@ -1110,6 +1262,7 @@ static HRESULT vkd3d_try_allocate_device_memory(struct d3d12_device *device,
+         if (rebar_budget && respect_budget)
+             pthread_mutex_unlock(&memory_info->budget_lock);
+ 
++        vkd3d_memory_profile_sample(device, VKD3D_MEMORY_PROFILE_FAIL, candidate_type_index, size, vr);
+         WARN("Failed to allocate %"PRIu64" bytes on memory type %u, vr %d.\n",
+                 size, candidate_type_index, vr);
+     }
+@@ -1170,6 +1323,8 @@ static HRESULT vkd3d_try_allocate_device_memory(struct d3d12_device *device,
+ 
+     allocation->vk_memory_type = allocate_info.memoryTypeIndex;
+     allocation->size = size;
++    vkd3d_memory_profile_sample(device, VKD3D_MEMORY_PROFILE_ALLOCATE,
++            allocation->vk_memory_type, allocation->size, VK_SUCCESS);
+     return S_OK;
+ }
+ 
+diff --git a/libs/vkd3d/vkd3d_private.h b/libs/vkd3d/vkd3d_private.h
+index 26b09c18..4e7a6b80 100644
+--- a/libs/vkd3d/vkd3d_private.h
++++ b/libs/vkd3d/vkd3d_private.h
+@@ -4697,6 +4697,33 @@ struct vkd3d_memory_info_domain
+     uint32_t rt_ds_type_mask;
+ };
+ 
++struct vkd3d_memory_profile_heap
++{
++    VkDeviceSize current;
++    VkDeviceSize peak;
++    uint64_t live_count;
++};
++
++struct vkd3d_memory_profile
++{
++    struct vkd3d_memory_profile_heap heaps[VK_MAX_MEMORY_HEAPS];
++    VkDeviceSize current;
++    VkDeviceSize peak;
++    VkDeviceSize last_peak;
++    VkDeviceSize largest_allocation;
++    uint64_t last_sample_ns;
++    uint64_t allocations;
++    uint64_t frees;
++    uint64_t failures;
++    uint64_t mismatches;
++    uint64_t samples;
++    VkResult last_error;
++};
++
++bool vkd3d_memory_profile_is_enabled(void);
++void vkd3d_memory_profile_finish(struct d3d12_device *device);
++void vkd3d_pso_profile_finish(void);
++
+ struct vkd3d_memory_info
+ {
+     /* Includes normal system memory, but also resizable BAR memory.
+@@ -4722,6 +4749,8 @@ struct vkd3d_memory_info
+ 
+     bool has_gpu_upload_heap;
+ 
++    struct vkd3d_memory_profile profile;
++
+     /* Only used for debug logging. */
+     VkDeviceSize type_current[VK_MAX_MEMORY_TYPES];
+ 
