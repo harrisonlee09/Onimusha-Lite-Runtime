@@ -778,6 +778,20 @@ jobs:
           retention-days: 14
           overwrite: true
 
+      - name: Scan the unsigned APK with a pinned ClamAV image
+        run: |
+          set -euo pipefail
+          image=clamav/clamav@sha256:55e069d518bf0306ed598f1b8a3c686ec48dfa58361af2515ecc95df1ae0e9a8
+          docker pull "$image"
+          {
+            echo "Scanner image: $image"
+            docker run --rm --network none --entrypoint clamscan "$image" --version
+            docker run --rm --network none --entrypoint clamscan \
+              --mount "type=bind,src=$PWD/app/build/outputs/apk/release,dst=/inputs,readonly" \
+              "$image" --infected --alert-exceeds-max=yes --fail-if-cvd-older-than=7 \
+              --max-filesize=512M --max-scansize=1024M /inputs/app-release-unsigned.apk
+          } | tee app/build/outputs/apk/release/antivirus.txt
+
       - name: Record the public certificate pin in the signing input
         env:
           OLR_RELEASE_CERT_SHA256: ${{ vars.OLR_RELEASE_CERT_SHA256 }}
@@ -788,6 +802,7 @@ jobs:
           path: |
             app/build/outputs/apk/release/app-release-unsigned.apk
             app/build/outputs/apk/release/olr-cert.sha256
+            app/build/outputs/apk/release/antivirus.txt
           if-no-files-found: error
           retention-days: 1
           compression-level: 0
@@ -996,18 +1011,6 @@ jobs:
         with:
           name: olr-unsigned-signing-input
           path: signing-input
-      - name: Install antivirus and fetch the signed signature database
-        run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clamav clamav-freshclam
-          mkdir -p "$RUNNER_TEMP/olr-clamdb" olr-artifact
-          freshclam --datadir="$RUNNER_TEMP/olr-clamdb" --stdout
-      - name: Scan the unsigned APK
-        run: |
-          set -euo pipefail
-          clamscan --database="$RUNNER_TEMP/olr-clamdb" --infected --alert-exceeds-max=yes \
-            --max-filesize=512M --max-scansize=1024M signing-input/app-release-unsigned.apk | tee olr-artifact/antivirus.txt
       - name: Sign and verify the release APK
         env:
           OLR_KEYSTORE_BASE64: ${{ secrets.OLR_KEYSTORE_BASE64 }}
@@ -1020,6 +1023,7 @@ jobs:
             exit 1
           fi
           bash tools/release/sign-olr.sh signing-input/app-release-unsigned.apk olr-artifact
+          cp signing-input/antivirus.txt olr-artifact/antivirus.txt
       - uses: actions/upload-artifact@v4
         with:
           name: Onimusha-Lite-Runtime-v0.2.0

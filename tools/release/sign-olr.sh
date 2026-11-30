@@ -37,6 +37,7 @@ unset OLR_KEYSTORE_PASSWORD
 grep -Fq 'v2 scheme (APK Signature Scheme v2): true' "$work/signature.txt"
 grep -Fq 'v3 scheme (APK Signature Scheme v3): true' "$work/signature.txt"
 "$tools/aapt2" dump badging "$work/signed.apk" > "$work/badging.txt"
+"$tools/aapt2" dump xmltree --file AndroidManifest.xml "$work/signed.apk" > "$work/manifest-tree.txt"
 
 python3 - "$work" "$pin" <<'PY'
 import base64
@@ -80,5 +81,5 @@ PY
 
 mkdir -p "$output"
 cp "$work/signed.apk" "$output/Onimusha-Lite-Runtime-v0.2.0.apk"
-cp "$work/"{signature.txt,manifest-audit.txt,packaged-files.sha256} "$output/"
+cp "$work/"{signature.txt,manifest-audit.txt,manifest-tree.txt,packaged-files.sha256} "$output/"
 (cd "$output" && sha256sum Onimusha-Lite-Runtime-v0.2.0.apk > SHA256SUMS)
